@@ -1,0 +1,6 @@
+{
+  "name": "SafeLock — Native Android App Locker",
+  "description": "Complete offline native Android app locker built with Kotlin, Jetpack Compose, Material 3, PBKDF2 security, and BiometricPrompt, paired with an interactive Android device simulator and downloadable Gradle project.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

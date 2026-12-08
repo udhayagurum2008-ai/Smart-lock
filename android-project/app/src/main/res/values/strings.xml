@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">SafeLock</string>
+    <string name="channel_protection_name">App Protection</string>
+    <string name="channel_protection_desc">Shows when SafeLock is actively protecting your locked apps.</string>
+    <string name="notification_protection_title">Protection active</string>
+    <string name="notification_protection_body">SafeLock is monitoring your selected apps.</string>
+</resources>
