@@ -13,8 +13,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Fingerprint
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
@@ -43,44 +44,50 @@ fun WelcomeScreen(onContinue: () -> Unit) {
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 Icon(
                     imageVector = Icons.Rounded.Shield,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(56.dp)
                 )
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(
-                    text = "Welcome to SafeLock",
+                    text = "SafeLock Vault",
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Protect your private apps with a salted PIN and strong biometric authentication—completely offline on your own device.",
+                    text = "Lock apps, matching websites, and app uninstall confirmations with Fingerprint, Face, PIN, Password, or Pattern.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(22.dp))
 
                 FeatureCard(
-                    icon = Icons.Rounded.Lock,
-                    title = "Why permissions are required",
-                    body = "Android requires Usage Access to detect when a protected app opens and Display Over Other Apps to immediately show the lock screen."
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                FeatureCard(
                     icon = Icons.Rounded.Fingerprint,
-                    title = "PIN + Fingerprint protection",
-                    body = "Your PIN and recovery answer are stored only as salted PBKDF2 hashes. Strong biometrics unlock in one touch."
+                    title = "Multi-mode unlock + Face",
+                    body = "Use Fingerprint, optional Face Unlock, plus your own 4–6 digit PIN, alphanumeric Password, or 3×3 Pattern."
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+                FeatureCard(
+                    icon = Icons.Rounded.Public,
+                    title = "Offline website blocking",
+                    body = "When Instagram is locked, SafeLock blocks instagram.com inside Chrome & Google Search without internet access."
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                FeatureCard(
+                    icon = Icons.Rounded.DeleteOutline,
+                    title = "Uninstall guard (installs free)",
+                    body = "Deleting apps requires Fingerprint or PIN/Password/Pattern. Installing or updating apps is never blocked."
+                )
+                Spacer(modifier = Modifier.height(10.dp))
                 FeatureCard(
                     icon = Icons.Rounded.WifiOff,
-                    title = "100% Offline by design",
-                    body = "SafeLock does not request internet permission, contains no ads or analytics, and never backs up secrets to the cloud."
+                    title = "100% offline & emergency recovery",
+                    body = "Zero internet permission. Two security questions let you reset a forgotten PIN safely on-device."
                 )
             }
 
@@ -94,7 +101,7 @@ fun WelcomeScreen(onContinue: () -> Unit) {
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Text(
-                    text = "Create Your PIN",
+                    text = "Set Up SafeLock",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -116,7 +123,7 @@ private fun FeatureCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(14.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.Top
         ) {
@@ -124,9 +131,9 @@ private fun FeatureCard(
                 imageVector = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(22.dp)
             )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
@@ -134,7 +141,7 @@ private fun FeatureCard(
                 )
                 Text(
                     text = body,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

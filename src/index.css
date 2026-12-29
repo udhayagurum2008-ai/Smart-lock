@@ -23,6 +23,19 @@
   }
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.vault-grid-bg {
+  background-image:
+    radial-gradient(circle at 20% 10%, rgba(16, 185, 129, 0.14), transparent 45%),
+    radial-gradient(circle at 85% 90%, rgba(56, 189, 248, 0.12), transparent 48%),
+    linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+  background-size: auto, auto, 24px 24px, 24px 24px;
+}
+
 @keyframes pinShake {
   0%, 100% { transform: translateX(0); }
   15% { transform: translateX(-10px); }
@@ -33,16 +46,43 @@
   90% { transform: translateX(3px); }
 }
 
+@keyframes bioHalo {
+  0% { transform: scale(0.92); opacity: 0.65; }
+  70% { transform: scale(1.38); opacity: 0; }
+  100% { transform: scale(1.38); opacity: 0; }
+}
+
+@keyframes unlockBurst {
+  0% { transform: scale(0.75); opacity: 0; }
+  55% { transform: scale(1.06); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes scanSweep {
+  0%, 100% { transform: translateY(-14px); opacity: 0.25; }
+  50% { transform: translateY(14px); opacity: 0.9; }
+}
+
 .animate-pin-shake {
-  animation: pinShake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: pinShake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+  }
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
+.animate-bio-halo {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: bioHalo 1.9s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .animate-pin-shake {
-    animation: none;
+.animate-scan-sweep {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: scanSweep 1.6s ease-in-out infinite;
+  }
+}
+
+.animate-unlock-burst {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: unlockBurst 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 }

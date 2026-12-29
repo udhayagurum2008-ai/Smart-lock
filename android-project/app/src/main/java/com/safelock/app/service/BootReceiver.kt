@@ -23,10 +23,13 @@ class BootReceiver : BroadcastReceiver() {
                 val prefs = SafeLockDataStore(context.applicationContext).currentPreferences()
                 if (prefs.protectionEnabled &&
                     prefs.hasPin &&
-                    PermissionChecker.hasUsageAccess(context.applicationContext)
+                    PermissionChecker.hasUsageAccess(context.applicationContext) &&
+                    PermissionChecker.hasNotificationPermission(context.applicationContext)
                 ) {
                     AppLockService.start(context.applicationContext)
                 }
+            } catch (_: Exception) {
+                // Swallow OS background-start restrictions cleanly after reboot.
             } finally {
                 pendingResult.finish()
             }

@@ -1,0 +1,85 @@
+name: SafeLock CI & Android APK
+
+on:
+  push:
+    branches: [ main, feat/** ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  web:
+    name: Web Simulator (Typecheck, Test, Sync, Build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run lint
+
+      - name: Check Android source sync
+        run: npm run sync:check
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+  android:
+    name: Android APK (Unit Tests, Lint, Debug & Release)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-project
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Run Android unit tests, lint, debug APK, and R8 release APK
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SafeLock-Debug-APK
+          path: android-project/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Unsigned Release APK (R8)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SafeLock-Release-Unsigned-APK
+          path: android-project/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload Lint & Unit Test Reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SafeLock-Android-Reports
+          path: |
+            android-project/app/build/reports/lint-results-debug.html
+            android-project/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore

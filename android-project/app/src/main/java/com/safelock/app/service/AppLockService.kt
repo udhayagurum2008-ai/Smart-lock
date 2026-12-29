@@ -1,5 +1,6 @@
 package com.safelock.app.service
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
@@ -13,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.safelock.app.MainActivity
@@ -64,7 +66,10 @@ class AppLockService : Service() {
         powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
 
         registerScreenReceiver()
-        startForegroundNotification()
+        if (!startForegroundNotification()) {
+            stopSelf()
+            return
+        }
 
         serviceScope.launch {
             dataStore.preferencesFlow.collect { prefs ->
@@ -79,13 +84,17 @@ class AppLockService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundNotification()
+        if (!startForegroundNotification()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startPollingIfInteractive()
         return START_STICKY
     }
 
     override fun onDestroy() {
         stopPolling()
+        LockSessionManager.clearActiveLockTarget()
         runCatching { unregisterReceiver(screenReceiver) }
         serviceScope.cancel()
         super.onDestroy()
@@ -93,7 +102,7 @@ class AppLockService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startForegroundNotification() {
+    private fun startForegroundNotification(): Boolean {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -116,14 +125,25 @@ class AppLockService : Service() {
             .setContentIntent(pendingIntent)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                SafeLockApplication.PROTECTION_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(SafeLockApplication.PROTECTION_NOTIFICATION_ID, notification)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    SafeLockApplication.PROTECTION_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(SafeLockApplication.PROTECTION_NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                false
+            } else {
+                false
+            }
         }
     }
 
@@ -163,8 +183,6 @@ class AppLockService : Service() {
         if (!PermissionChecker.hasUsageAccess(applicationContext)) return
 
         val foregroundPkg = queryLatestForegroundPackage() ?: return
-
-        // Ignore SafeLock's own package to prevent lock loops
         if (foregroundPkg == applicationContext.packageName) return
 
         if (foregroundPkg != lastObservedPackage) {
@@ -173,6 +191,12 @@ class AppLockService : Service() {
                 newPackage = foregroundPkg,
                 timing = prefs.relockTiming
             )
+            // Clear stale lock target once user leaves the previously locked app.
+            if (LockSessionManager.activeLockedPackage != null &&
+                LockSessionManager.activeLockedPackage != foregroundPkg
+            ) {
+                LockSessionManager.clearActiveLockTarget()
+            }
             lastObservedPackage = foregroundPkg
         }
 
@@ -180,26 +204,33 @@ class AppLockService : Service() {
             !LockSessionManager.isTemporarilyUnlocked(foregroundPkg, prefs.relockTiming) &&
             LockSessionManager.activeLockedPackage != foregroundPkg
         ) {
+            if (!Settings.canDrawOverlays(this)) return
             LockSessionManager.activeLockedPackage = foregroundPkg
             launchLockScreen(foregroundPkg)
         }
     }
 
     private fun queryLatestForegroundPackage(): String? {
-        val now = System.currentTimeMillis()
-        val events = usageStatsManager.queryEvents(now - QUERY_WINDOW_MS, now) ?: return null
-        val event = UsageEvents.Event()
-        var latestPkg: String? = null
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            val isResumed = event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
-                @Suppress("DEPRECATION")
-                (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
-            if (isResumed && !event.packageName.isNullOrBlank()) {
-                latestPkg = event.packageName
+        return try {
+            val now = System.currentTimeMillis()
+            val events = usageStatsManager.queryEvents(now - QUERY_WINDOW_MS, now) ?: return null
+            val event = UsageEvents.Event()
+            var latestPkg: String? = null
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val isResumed = event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                    @Suppress("DEPRECATION")
+                    (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
+                if (isResumed && !event.packageName.isNullOrBlank()) {
+                    latestPkg = event.packageName
+                }
             }
+            latestPkg
+        } catch (_: SecurityException) {
+            null
+        } catch (_: Exception) {
+            null
         }
-        return latestPkg
     }
 
     private fun launchLockScreen(targetPackage: String) {
@@ -214,19 +245,29 @@ class AppLockService : Service() {
             )
         }
         runCatching { startActivity(lockIntent) }
+            .onFailure { LockSessionManager.clearActiveLockTarget() }
     }
 
     companion object {
         private const val POLL_INTERVAL_MS = 300L
         private const val QUERY_WINDOW_MS = 2_500L
 
-        fun start(context: Context) {
-            val intent = Intent(context, AppLockService::class.java)
-            ContextCompat.startForegroundService(context, intent)
+        fun start(context: Context): Boolean {
+            return try {
+                val intent = Intent(context, AppLockService::class.java)
+                ContextCompat.startForegroundService(context, intent)
+                true
+            } catch (_: SecurityException) {
+                false
+            } catch (_: Exception) {
+                false
+            }
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, AppLockService::class.java))
+            runCatching {
+                context.stopService(Intent(context, AppLockService::class.java))
+            }
         }
     }
 }

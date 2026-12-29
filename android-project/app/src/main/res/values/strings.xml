@@ -1,7 +1,11 @@
 <resources>
     <string name="app_name">SafeLock</string>
     <string name="channel_protection_name">App Protection</string>
-    <string name="channel_protection_desc">Shows when SafeLock is actively protecting your locked apps.</string>
-    <string name="notification_protection_title">Protection active</string>
-    <string name="notification_protection_body">SafeLock is monitoring your selected apps.</string>
+    <string name="channel_protection_desc">Shows when SafeLock is actively protecting your locked apps, websites, and uninstall guard.</string>
+    <string name="notification_protection_title">SafeLock Vault active</string>
+    <string name="notification_protection_body">Protecting selected apps, matching websites, and uninstall actions offline.</string>
+    <string name="accessibility_service_label">SafeLock Website &amp; Uninstall Guard</string>
+    <string name="accessibility_service_description">100% offline guard that checks browser address bars to block websites belonging to locked apps (e.g. instagram.com) and intercepts uninstall confirmations. App installations and updates are never blocked.</string>
+    <string name="device_admin_label">SafeLock Uninstall Protection</string>
+    <string name="device_admin_description">Prevents unauthorized uninstallation of SafeLock itself. No wipe or device-lock policies are requested.</string>
 </resources>

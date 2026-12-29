@@ -73,35 +73,35 @@ fun PermissionsScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Required Permissions",
+                    text = "System Permissions",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Grant these system permissions so SafeLock can reliably protect your chosen apps.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "Grant required permissions for app locking, plus optional Website/Uninstall Guard and Device Admin self-protection.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 PermissionCard(
-                    title = "Usage Access",
-                    reason = "Detects when a locked app comes to the foreground.",
+                    title = "Usage Access (Required)",
+                    reason = "Detects when a locked app opens.",
                     granted = permissions.usageAccessGranted,
                     onGrant = { runCatching { context.startActivity(PermissionChecker.usageAccessIntent()) } }
                 )
                 PermissionCard(
-                    title = "Display Over Other Apps",
-                    reason = "Allows SafeLock to open the lock screen above protected apps on Android 10+.",
+                    title = "Display Over Other Apps (Required)",
+                    reason = "Opens the lock screen above locked apps on Android 10+.",
                     granted = permissions.overlayGranted,
                     onGrant = {
                         runCatching { context.startActivity(PermissionChecker.overlaySettingsIntent(context)) }
                     }
                 )
                 PermissionCard(
-                    title = "Notifications",
-                    reason = "Displays the persistent 'Protection active' foreground service notification.",
+                    title = "Notifications (Required)",
+                    reason = "Shows the persistent 'SafeLock Vault active' notification.",
                     granted = permissions.notificationsGranted,
                     onGrant = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -115,7 +115,7 @@ fun PermissionsScreen(
                 )
                 PermissionCard(
                     title = "Ignore Battery Optimisation",
-                    reason = "Prevents Android from pausing background app protection while your phone is idle.",
+                    reason = "Prevents Android from killing background protection while idle.",
                     granted = permissions.batteryOptimizationIgnored,
                     onGrant = {
                         runCatching {
@@ -123,9 +123,25 @@ fun PermissionsScreen(
                         }
                     }
                 )
+                PermissionCard(
+                    title = "Accessibility Service (Web & Uninstall)",
+                    reason = "100% offline guard that checks browser address bars for locked domains (e.g. instagram.com) and intercepts uninstall confirmations. Installs are never blocked.",
+                    granted = permissions.accessibilityGranted,
+                    onGrant = {
+                        runCatching { context.startActivity(PermissionChecker.accessibilitySettingsIntent()) }
+                    }
+                )
+                PermissionCard(
+                    title = "Device Admin (Self-Uninstall Guard)",
+                    reason = "Prevents removing SafeLock itself without authentication. Zero wipe policies requested.",
+                    granted = permissions.deviceAdminGranted,
+                    onGrant = {
+                        runCatching { context.startActivity(PermissionChecker.deviceAdminIntent(context)) }
+                    }
+                )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             Button(
                 onClick = onContinue,
@@ -155,7 +171,7 @@ private fun PermissionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {

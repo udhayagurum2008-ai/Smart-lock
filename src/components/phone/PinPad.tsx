@@ -1,4 +1,4 @@
-import { Delete, Fingerprint } from 'lucide-react';
+import { Delete, Fingerprint, ScanFace } from 'lucide-react';
 
 interface PinDotsProps {
   enteredCount: number;
@@ -20,13 +20,11 @@ export function PinDots({ enteredCount, maxDigits, isError, shakeKey, dark }: Pi
       {Array.from({ length: maxDigits }).map((_, idx) => {
         const filled = idx < enteredCount;
         const dotClass = isError
-          ? 'bg-red-600 border-red-600'
+          ? 'bg-rose-500 border-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.45)]'
           : filled
-          ? dark
-            ? 'bg-blue-400 border-blue-400 scale-110'
-            : 'bg-blue-700 border-blue-700 scale-110'
+          ? 'bg-emerald-400 border-emerald-400 scale-115 shadow-[0_0_12px_rgba(16,185,129,0.55)]'
           : dark
-          ? 'bg-slate-800 border-slate-600'
+          ? 'bg-slate-800/80 border-slate-600'
           : 'bg-slate-100 border-slate-300';
 
         return (
@@ -42,31 +40,33 @@ export function PinDots({ enteredCount, maxDigits, isError, shakeKey, dark }: Pi
 
 interface NumberPadProps {
   disabled: boolean;
-  showFingerprint: boolean;
+  showBiometric: boolean;
+  useFaceIcon?: boolean;
   onDigit: (digit: string) => void;
   onBackspace: () => void;
-  onFingerprintClick: () => void;
+  onBiometricClick: () => void;
   dark: boolean;
   compact?: boolean;
 }
 
 export function NumberPad({
   disabled,
-  showFingerprint,
+  showBiometric,
+  useFaceIcon = false,
   onDigit,
   onBackspace,
-  onFingerprintClick,
+  onBiometricClick,
   dark,
   compact = false,
 }: NumberPadProps) {
   const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
   const btnSize = compact ? 'w-14 h-14 text-lg' : 'w-16 h-16 text-xl';
   const digitStyle = dark
-    ? 'bg-slate-800 text-slate-50 hover:bg-slate-700 active:scale-95 disabled:opacity-35'
-    : 'bg-slate-100 text-slate-900 hover:bg-slate-200 active:scale-95 disabled:opacity-35';
+    ? 'bg-slate-800/85 text-slate-50 border border-slate-700/70 hover:bg-slate-700/90 hover:border-emerald-500/40 active:scale-95 disabled:opacity-35 shadow-sm'
+    : 'bg-white text-slate-900 border border-slate-200 hover:bg-slate-100 hover:border-emerald-400 active:scale-95 disabled:opacity-35 shadow-xs';
   const actionStyle = dark
-    ? 'bg-blue-950/70 text-blue-300 hover:bg-blue-900/80 active:scale-95 disabled:opacity-35'
-    : 'bg-blue-50 text-blue-800 hover:bg-blue-100 active:scale-95 disabled:opacity-35';
+    ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-700/50 hover:bg-emerald-900/70 active:scale-95 disabled:opacity-35'
+    : 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 active:scale-95 disabled:opacity-35';
 
   return (
     <div className={`grid grid-cols-3 ${compact ? 'gap-2.5' : 'gap-3.5'} mx-auto w-fit`}>
@@ -77,21 +77,21 @@ export function NumberPad({
           disabled={disabled}
           onClick={() => onDigit(digit)}
           aria-label={`PIN digit ${digit}`}
-          className={`${btnSize} rounded-full font-semibold tabular-nums flex items-center justify-center transition-all duration-150 focus-visible:outline-2 focus-visible:outline-blue-600 ${digitStyle}`}
+          className={`${btnSize} rounded-full font-semibold tabular-nums flex items-center justify-center transition-all duration-150 focus-visible:outline-2 focus-visible:outline-emerald-400 cursor-pointer ${digitStyle}`}
         >
           {digit}
         </button>
       ))}
 
-      {showFingerprint ? (
+      {showBiometric ? (
         <button
           type="button"
           disabled={disabled}
-          onClick={onFingerprintClick}
-          aria-label="Unlock with fingerprint"
-          className={`${btnSize} rounded-full flex items-center justify-center transition-all duration-150 focus-visible:outline-2 focus-visible:outline-blue-600 ${actionStyle}`}
+          onClick={onBiometricClick}
+          aria-label={useFaceIcon ? 'Unlock with face or fingerprint' : 'Unlock with fingerprint'}
+          className={`${btnSize} rounded-full flex items-center justify-center transition-all duration-150 focus-visible:outline-2 focus-visible:outline-emerald-400 cursor-pointer ${actionStyle}`}
         >
-          <Fingerprint size={24} />
+          {useFaceIcon ? <ScanFace size={24} /> : <Fingerprint size={24} />}
         </button>
       ) : (
         <div className={btnSize} aria-hidden="true" />
@@ -102,7 +102,7 @@ export function NumberPad({
         disabled={disabled}
         onClick={() => onDigit('0')}
         aria-label="PIN digit 0"
-        className={`${btnSize} rounded-full font-semibold tabular-nums flex items-center justify-center transition-all duration-150 focus-visible:outline-2 focus-visible:outline-blue-600 ${digitStyle}`}
+        className={`${btnSize} rounded-full font-semibold tabular-nums flex items-center justify-center transition-all duration-150 focus-visible:outline-2 focus-visible:outline-emerald-400 cursor-pointer ${digitStyle}`}
       >
         0
       </button>
@@ -112,7 +112,7 @@ export function NumberPad({
         disabled={disabled}
         onClick={onBackspace}
         aria-label="Delete last digit"
-        className={`${btnSize} rounded-full flex items-center justify-center transition-all duration-150 focus-visible:outline-2 focus-visible:outline-blue-600 ${actionStyle}`}
+        className={`${btnSize} rounded-full flex items-center justify-center transition-all duration-150 focus-visible:outline-2 focus-visible:outline-emerald-400 cursor-pointer ${actionStyle}`}
       >
         <Delete size={21} />
       </button>

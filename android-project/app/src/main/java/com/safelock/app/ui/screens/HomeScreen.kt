@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.safelock.app.data.LaunchableApp
+import com.safelock.app.service.WebsiteDomainMatcher
 import com.safelock.app.ui.AppFilter
 import com.safelock.app.ui.SafeLockUiState
 
@@ -72,7 +74,7 @@ fun HomeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("SafeLock", fontWeight = FontWeight.Bold) },
+                title = { Text("SafeLock Vault", fontWeight = FontWeight.Bold) },
                 actions = {
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Rounded.Settings, contentDescription = "Settings")
@@ -86,41 +88,52 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Protection master switch
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (state.prefs.protectionEnabled) "Protection active" else "Protection paused",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = "${state.prefs.lockedPackages.size} apps locked",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (state.prefs.protectionEnabled) "Vault Protection Active" else "Protection Paused",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "${state.prefs.lockedPackages.size} locked · ${state.prefs.authMethod.label} mode",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        Switch(
+                            checked = state.prefs.protectionEnabled,
+                            onCheckedChange = onToggleProtection
                         )
                     }
-                    Switch(
-                        checked = state.prefs.protectionEnabled,
-                        onCheckedChange = onToggleProtection
-                    )
+                    Row(
+                        modifier = Modifier.padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AssistChip(
+                            onClick = onOpenSettings,
+                            label = { Text(if (state.prefs.websiteBlockingEnabled) "Web ON" else "Web OFF") }
+                        )
+                        AssistChip(
+                            onClick = onOpenSettings,
+                            label = { Text(if (state.prefs.uninstallProtectionEnabled) "Uninstall Locked" else "Uninstall Off") }
+                        )
+                    }
                 }
             }
 
-            // Missing permission warning banner
             if (!state.permissions.allRequiredGranted) {
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -146,7 +159,7 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
                             Text(
-                                text = "Grant required permissions so app locking keeps working.",
+                                text = "Restore required permissions to keep locking active.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -188,9 +201,7 @@ fun HomeScreen(
             when {
                 state.isLoadingApps -> {
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
+                        modifier = Modifier.fillMaxWidth().weight(1f),
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator()
@@ -198,9 +209,7 @@ fun HomeScreen(
                 }
                 filteredApps.isEmpty() -> {
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
+                        modifier = Modifier.fillMaxWidth().weight(1f),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(
@@ -223,7 +232,7 @@ fun HomeScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Toggle any app switch to protect it with your PIN.",
+                                text = "Toggle any app switch to protect it and its website.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -237,9 +246,11 @@ fun HomeScreen(
                     ) {
                         items(filteredApps, key = { it.packageName }) { app ->
                             val isLocked = app.packageName in state.prefs.lockedPackages
+                            val domainHint = WebsiteDomainMatcher.APP_DOMAIN_MAP[app.packageName]?.domains?.firstOrNull()
                             AppRow(
                                 app = app,
                                 isLocked = isLocked,
+                                domainHint = if (state.prefs.websiteBlockingEnabled) domainHint else null,
                                 onToggle = { onToggleAppLocked(app.packageName, it) }
                             )
                         }
@@ -255,6 +266,7 @@ fun HomeScreen(
 private fun AppRow(
     app: LaunchableApp,
     isLocked: Boolean,
+    domainHint: String?,
     onToggle: (Boolean) -> Unit
 ) {
     val bitmap = remember(app.packageName) { drawableToImageBitmap(app.icon) }
@@ -281,7 +293,12 @@ private fun AppRow(
                     fontWeight = FontWeight.Medium
                 )
                 Text(
-                    text = if (isLocked) "Protected" else "Unlocked",
+                    text = when {
+                        isLocked && domainHint != null -> "Protected · blocks $domainHint"
+                        isLocked -> "Protected"
+                        domainHint != null -> "Unlocked · $domainHint"
+                        else -> "Unlocked"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (isLocked) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant

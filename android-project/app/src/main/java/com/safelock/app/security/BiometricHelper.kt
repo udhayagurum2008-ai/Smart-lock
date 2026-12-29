@@ -20,9 +20,19 @@ class BiometricHelper {
 
     private val isPromptActive = AtomicBoolean(false)
 
-    fun checkAvailability(context: Context): BiometricAvailability {
+    private fun authenticators(allowWeakFace: Boolean): Int {
+        return if (allowWeakFace) {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.BIOMETRIC_WEAK
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG
+        }
+    }
+
+    fun checkAvailability(context: Context, allowWeakFace: Boolean = true): BiometricAvailability {
         val manager = BiometricManager.from(context)
-        return when (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)) {
+        val allowed = authenticators(allowWeakFace)
+        return when (manager.canAuthenticate(allowed)) {
             BiometricManager.BIOMETRIC_SUCCESS -> BiometricAvailability.AVAILABLE
             BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> BiometricAvailability.NONE_ENROLLED
             else -> BiometricAvailability.NO_HARDWARE
@@ -33,10 +43,12 @@ class BiometricHelper {
         activity: FragmentActivity,
         title: String,
         subtitle: String,
+        negativeButtonText: String = "Use PIN",
+        allowWeakFace: Boolean = false,
         onSuccess: () -> Unit,
         onFallbackOrError: (message: String?) -> Unit
     ) {
-        if (checkAvailability(activity) != BiometricAvailability.AVAILABLE) return
+        if (checkAvailability(activity, allowWeakFace) != BiometricAvailability.AVAILABLE) return
         if (!isPromptActive.compareAndSet(false, true)) return
 
         val executor = ContextCompat.getMainExecutor(activity)
@@ -54,22 +66,22 @@ class BiometricHelper {
                     BiometricPrompt.ERROR_CANCELED -> null
                     BiometricPrompt.ERROR_LOCKOUT,
                     BiometricPrompt.ERROR_LOCKOUT_PERMANENT ->
-                        "Fingerprint temporarily locked by Android. Use your PIN."
+                        "Biometric temporarily locked by Android. Use your fallback credential."
                     else -> errString.toString()
                 }
                 onFallbackOrError(userMessage)
             }
 
             override fun onAuthenticationFailed() {
-                // Keep prompt open for retry; app remains locked
+                // Keep prompt open for retry; resource stays locked.
             }
         }
 
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-            .setNegativeButtonText("Use PIN")
+            .setAllowedAuthenticators(authenticators(allowWeakFace))
+            .setNegativeButtonText(negativeButtonText)
             .setConfirmationRequired(false)
             .build()
 
@@ -77,16 +89,16 @@ class BiometricHelper {
             BiometricPrompt(activity, executor, callback).authenticate(promptInfo)
         } catch (_: Exception) {
             isPromptActive.set(false)
-            onFallbackOrError("Biometric prompt unavailable. Enter your PIN.")
+            onFallbackOrError("Biometric prompt unavailable. Enter your fallback credential.")
         }
     }
 
-    fun buildEnrollIntent(): Intent {
+    fun buildEnrollIntent(allowWeakFace: Boolean = true): Intent {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Intent(Settings.ACTION_BIOMETRIC_ENROLL).apply {
                 putExtra(
                     Settings.EXTRA_BIOMETRIC_AUTHENTICATORS_ALLOWED,
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG
+                    authenticators(allowWeakFace)
                 )
             }
         } else {
