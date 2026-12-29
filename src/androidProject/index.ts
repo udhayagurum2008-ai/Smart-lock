@@ -1829,24 +1829,25 @@ object UninstallGuardMatcher {
         "com.sec.android.app.launcher"
     )
 
-    private val INSTALL_OR_UPDATE_TERMS = listOf(
-        "do you want to install",
-        "install this app",
-        "install an update",
-        "do you want to update",
-        "update this app",
-        "installing...",
-        "app installed"
+    // Word boundaries prevent "uninstall this app" from matching "install this app".
+    private val INSTALL_OR_UPDATE_PATTERNS = listOf(
+        Regex("\\\\bdo you want to install\\\\b"),
+        Regex("\\\\binstall this app\\\\b"),
+        Regex("\\\\binstall an update\\\\b"),
+        Regex("\\\\bdo you want to update\\\\b"),
+        Regex("\\\\bupdate this app\\\\b"),
+        Regex("\\\\binstalling\\\\.\\\\.\\\\."),
+        Regex("\\\\bapp installed\\\\b")
     )
 
-    private val UNINSTALL_CONFIRM_TERMS = listOf(
-        "do you want to uninstall",
-        "uninstall this app",
-        "uninstall app",
-        "delete this app",
-        "remove app",
-        "uninstall?",
-        "want to uninstall"
+    private val UNINSTALL_CONFIRM_PATTERNS = listOf(
+        Regex("\\\\bdo you want to uninstall\\\\b"),
+        Regex("\\\\buninstall this app\\\\b"),
+        Regex("\\\\buninstall app\\\\b"),
+        Regex("\\\\bdelete this app\\\\b"),
+        Regex("\\\\bremove app\\\\b"),
+        Regex("\\\\buninstall\\\\?"),
+        Regex("\\\\bwant to uninstall\\\\b")
     )
 
     fun isUninstallConfirmation(packageName: String, visibleTextSamples: Collection<String>): Boolean {
@@ -1860,10 +1861,10 @@ object UninstallGuardMatcher {
         if (joined.isBlank()) return false
 
         // Safety first: explicitly never block install or update flows.
-        if (INSTALL_OR_UPDATE_TERMS.any { joined.contains(it) }) {
+        if (INSTALL_OR_UPDATE_PATTERNS.any { it.containsMatchIn(joined) }) {
             return false
         }
-        return UNINSTALL_CONFIRM_TERMS.any { joined.contains(it) }
+        return UNINSTALL_CONFIRM_PATTERNS.any { it.containsMatchIn(joined) }
     }
 }
 `,

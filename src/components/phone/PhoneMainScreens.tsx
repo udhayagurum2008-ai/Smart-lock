@@ -870,7 +870,9 @@ export function PhoneSettingsScreen({
                   onChange={() => onSetRelockTiming(opt.value)}
                   className="accent-emerald-500"
                 />
-                <span className="truncate">{opt.label}</span>
+                <span className="truncate" title={opt.label}>
+                  {opt.shortLabel}
+                </span>
               </label>
             ))}
           </div>
