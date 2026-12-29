@@ -27,6 +27,8 @@ class BootReceiver : BroadcastReceiver() {
                 ) {
                     AppLockService.start(context.applicationContext)
                 }
+            } catch (_: Exception) {
+                // Swallow OS background-start restrictions cleanly after reboot.
             } finally {
                 pendingResult.finish()
             }

@@ -25,10 +25,10 @@
     <!-- Restart protection automatically after device reboot -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- Fingerprint / strong biometric unlock -->
+    <!-- Fingerprint / face biometric unlock -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
-    <!-- Tactile feedback on wrong PIN -->
+    <!-- Tactile feedback on wrong credential -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Discover launchable user apps via scoped launcher intent query -->
@@ -42,8 +42,11 @@
     <application
         android:name=".SafeLockApplication"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.SafeLock">
 
@@ -62,11 +65,39 @@
             android:name=".service.AppLockService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Monitors foreground application launches using UsageStatsManager while screen is on to lock user-selected apps with PIN or biometric authentication." />
+                android:value="Monitors foreground application launches using UsageStatsManager while screen is on to lock user-selected apps with PIN, password, pattern, or biometric authentication." />
         </service>
+
+        <service
+            android:name=".service.SafeLockAccessibilityService"
+            android:exported="true"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <receiver
+            android:name=".service.SafeLockDeviceAdminReceiver"
+            android:description="@string/device_admin_description"
+            android:exported="true"
+            android:label="@string/device_admin_label"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin_policies" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".service.BootReceiver"

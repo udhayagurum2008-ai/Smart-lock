@@ -66,7 +66,7 @@ export function AndroidSourceExplorer({ onDownloadZip }: AndroidSourceExplorerPr
         <button
           type="button"
           onClick={onDownloadZip}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
         >
           <Download size={16} />
           <span>Download Gradle Project (.zip)</span>
