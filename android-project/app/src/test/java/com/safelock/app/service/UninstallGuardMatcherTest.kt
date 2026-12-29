@@ -23,6 +23,22 @@ class UninstallGuardMatcherTest {
     }
 
     @Test
+    fun neverBlocksSettingsAppInfoOrNotificationPages() {
+        assertFalse(
+            UninstallGuardMatcher.isUninstallConfirmation(
+                packageName = "com.android.settings",
+                visibleTextSamples = listOf("App info", "SafeLock", "Notifications", "Permissions", "Force stop", "Uninstall app")
+            )
+        )
+        assertFalse(
+            UninstallGuardMatcher.isUninstallConfirmation(
+                packageName = "com.android.settings",
+                visibleTextSamples = listOf("Restricted setting", "Allow restricted settings", "Uninstall?")
+            )
+        )
+    }
+
+    @Test
     fun blocksUninstallConfirmationDialogsInInstallerAndSettings() {
         assertTrue(
             UninstallGuardMatcher.isUninstallConfirmation(
@@ -33,7 +49,7 @@ class UninstallGuardMatcherTest {
         assertTrue(
             UninstallGuardMatcher.isUninstallConfirmation(
                 packageName = "com.android.settings",
-                visibleTextSamples = listOf("SafeLock", "Uninstall app", "OK")
+                visibleTextSamples = listOf("SafeLock", "Uninstall app", "OK", "Cancel")
             )
         )
     }

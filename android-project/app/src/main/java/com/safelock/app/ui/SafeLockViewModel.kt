@@ -283,7 +283,22 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    @Volatile
+    private var suppressSelfLockUntilElapsedMs: Long = 0L
+
+    fun suppressNextSelfLock(durationMs: Long = 60_000L) {
+        suppressSelfLockUntilElapsedMs = SystemClock.elapsedRealtime() + durationMs
+    }
+
+    fun clearSelfLockSuppression() {
+        suppressSelfLockUntilElapsedMs = 0L
+    }
+
     fun requireSelfAuthOnBackground() {
+        val now = SystemClock.elapsedRealtime()
+        if (now < suppressSelfLockUntilElapsedMs) {
+            return
+        }
         val prefs = _uiState.value.prefs
         if (prefs.hasPin && prefs.onboardingCompleted) {
             _uiState.update {

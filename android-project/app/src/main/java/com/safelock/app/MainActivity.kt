@@ -126,6 +126,7 @@ class MainActivity : FragmentActivity() {
                         AppDestination.PIN_SETUP -> PinSetupScreen(
                             biometricAvailability = state.biometricAvailability,
                             onOpenEnrollSettings = {
+                                viewModel.suppressNextSelfLock()
                                 runCatching {
                                     startActivity(viewModel.biometricHelper.buildEnrollIntent(state.prefs.allowWeakFaceBiometric))
                                 }
@@ -137,6 +138,7 @@ class MainActivity : FragmentActivity() {
                         AppDestination.PERMISSIONS -> PermissionsScreen(
                             permissions = state.permissions,
                             isOnboarding = !state.prefs.onboardingCompleted,
+                            onLaunchingSystemSettings = { viewModel.suppressNextSelfLock() },
                             onRefreshPermissions = { viewModel.refreshSystemStatus() },
                             onContinue = {
                                 if (!state.prefs.onboardingCompleted) {
@@ -173,6 +175,7 @@ class MainActivity : FragmentActivity() {
                             state = state,
                             viewModel = viewModel,
                             onOpenEnrollSettings = {
+                                viewModel.suppressNextSelfLock()
                                 runCatching {
                                     startActivity(viewModel.biometricHelper.buildEnrollIntent(state.prefs.allowWeakFaceBiometric))
                                 }
@@ -201,6 +204,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewModel.clearSelfLockSuppression()
         viewModel.refreshSystemStatus()
     }
 

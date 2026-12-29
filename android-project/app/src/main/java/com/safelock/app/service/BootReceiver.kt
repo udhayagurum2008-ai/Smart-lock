@@ -23,8 +23,7 @@ class BootReceiver : BroadcastReceiver() {
                 val prefs = SafeLockDataStore(context.applicationContext).currentPreferences()
                 if (prefs.protectionEnabled &&
                     prefs.hasPin &&
-                    PermissionChecker.hasUsageAccess(context.applicationContext) &&
-                    PermissionChecker.hasNotificationPermission(context.applicationContext)
+                    PermissionChecker.hasUsageAccess(context.applicationContext)
                 ) {
                     AppLockService.start(context.applicationContext)
                 }

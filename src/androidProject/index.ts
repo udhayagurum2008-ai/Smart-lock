@@ -35,8 +35,8 @@ android {
         applicationId = "com.safelock.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -357,6 +357,7 @@ class MainActivity : FragmentActivity() {
                         AppDestination.PIN_SETUP -> PinSetupScreen(
                             biometricAvailability = state.biometricAvailability,
                             onOpenEnrollSettings = {
+                                viewModel.suppressNextSelfLock()
                                 runCatching {
                                     startActivity(viewModel.biometricHelper.buildEnrollIntent(state.prefs.allowWeakFaceBiometric))
                                 }
@@ -368,6 +369,7 @@ class MainActivity : FragmentActivity() {
                         AppDestination.PERMISSIONS -> PermissionsScreen(
                             permissions = state.permissions,
                             isOnboarding = !state.prefs.onboardingCompleted,
+                            onLaunchingSystemSettings = { viewModel.suppressNextSelfLock() },
                             onRefreshPermissions = { viewModel.refreshSystemStatus() },
                             onContinue = {
                                 if (!state.prefs.onboardingCompleted) {
@@ -404,6 +406,7 @@ class MainActivity : FragmentActivity() {
                             state = state,
                             viewModel = viewModel,
                             onOpenEnrollSettings = {
+                                viewModel.suppressNextSelfLock()
                                 runCatching {
                                     startActivity(viewModel.biometricHelper.buildEnrollIntent(state.prefs.allowWeakFaceBiometric))
                                 }
@@ -432,6 +435,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewModel.clearSelfLockSuppression()
         viewModel.refreshSystemStatus()
     }
 
@@ -1475,8 +1479,7 @@ class BootReceiver : BroadcastReceiver() {
                 val prefs = SafeLockDataStore(context.applicationContext).currentPreferences()
                 if (prefs.protectionEnabled &&
                     prefs.hasPin &&
-                    PermissionChecker.hasUsageAccess(context.applicationContext) &&
-                    PermissionChecker.hasNotificationPermission(context.applicationContext)
+                    PermissionChecker.hasUsageAccess(context.applicationContext)
                 ) {
                     AppLockService.start(context.applicationContext)
                 }
@@ -1815,6 +1818,7 @@ class SafeLockDeviceAdminReceiver : DeviceAdminReceiver() {
 /**
  * Pure JVM helper enforcing the explicit user policy:
  * - Installing and updating apps MUST NEVER be blocked.
+ * - Settings App Info / Notifications / Restricted Settings screens MUST NEVER be blocked.
  * - Only Uninstall / Delete confirmation prompts are intercepted.
  */
 object UninstallGuardMatcher {
@@ -1827,6 +1831,22 @@ object UninstallGuardMatcher {
         "com.android.settings",
         "com.google.android.apps.nexuslauncher",
         "com.sec.android.app.launcher"
+    )
+
+    // Never bounce the user out of Settings / App Info / Permission / Notification pages.
+    private val SETTINGS_NON_DIALOG_PATTERNS = listOf(
+        Regex("\\\\bapp info\\\\b"),
+        Regex("\\\\bforce stop\\\\b"),
+        Regex("\\\\bstorage & cache\\\\b"),
+        Regex("\\\\bstorage and cache\\\\b"),
+        Regex("\\\\bmobile data\\\\b"),
+        Regex("\\\\bnotifications\\\\b"),
+        Regex("\\\\bpermissions\\\\b"),
+        Regex("\\\\ballow restricted settings\\\\b"),
+        Regex("\\\\brestricted setting\\\\b"),
+        Regex("\\\\bdisplay over other apps\\\\b"),
+        Regex("\\\\busage access\\\\b"),
+        Regex("\\\\bopen by default\\\\b")
     )
 
     // Word boundaries prevent "uninstall this app" from matching "install this app".
@@ -1860,6 +1880,10 @@ object UninstallGuardMatcher {
         val joined = visibleTextSamples.joinToString(" ").lowercase()
         if (joined.isBlank()) return false
 
+        // Safety first: never block Settings App Info / Notifications / Restricted Settings screens.
+        if (SETTINGS_NON_DIALOG_PATTERNS.any { it.containsMatchIn(joined) }) {
+            return false
+        }
         // Safety first: explicitly never block install or update flows.
         if (INSTALL_OR_UPDATE_PATTERNS.any { it.containsMatchIn(joined) }) {
             return false
@@ -2047,6 +2071,7 @@ object WebsiteDomainMatcher {
 import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -2058,7 +2083,9 @@ import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.safelock.app.SafeLockApplication
 import com.safelock.app.service.SafeLockAccessibilityService
 import com.safelock.app.service.SafeLockDeviceAdminReceiver
 
@@ -2066,14 +2093,21 @@ data class PermissionStatus(
     val usageAccessGranted: Boolean = false,
     val overlayGranted: Boolean = false,
     val notificationsGranted: Boolean = true,
+    val notificationChannelBlocked: Boolean = false,
     val batteryOptimizationIgnored: Boolean = false,
     val accessibilityGranted: Boolean = false,
     val deviceAdminGranted: Boolean = false
 ) {
+    // Allow completing setup even if an OEM ROM restricts POST_NOTIFICATIONS; Usage + Overlay are strictly required.
     val allRequiredGranted: Boolean
-        get() = usageAccessGranted && overlayGranted && notificationsGranted
+        get() = usageAccessGranted && overlayGranted
     val allRecommendedGranted: Boolean
-        get() = allRequiredGranted && batteryOptimizationIgnored && accessibilityGranted && deviceAdminGranted
+        get() = allRequiredGranted &&
+            notificationsGranted &&
+            !notificationChannelBlocked &&
+            batteryOptimizationIgnored &&
+            accessibilityGranted &&
+            deviceAdminGranted
 }
 
 object PermissionChecker {
@@ -2083,6 +2117,7 @@ object PermissionChecker {
             usageAccessGranted = hasUsageAccess(context),
             overlayGranted = Settings.canDrawOverlays(context),
             notificationsGranted = hasNotificationPermission(context),
+            notificationChannelBlocked = isProtectionChannelBlocked(context),
             batteryOptimizationIgnored = isIgnoringBatteryOptimizations(context),
             accessibilityGranted = isAccessibilityServiceEnabled(context),
             deviceAdminGranted = isDeviceAdminEnabled(context)
@@ -2109,6 +2144,11 @@ object PermissionChecker {
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
+        val managerEnabled = runCatching {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }.getOrDefault(false)
+        if (!managerEnabled) return false
+
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 context,
@@ -2117,6 +2157,13 @@ object PermissionChecker {
         } else {
             true
         }
+    }
+
+    fun isProtectionChannelBlocked(context: Context): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        val channel = manager.getNotificationChannel(SafeLockApplication.PROTECTION_CHANNEL_ID)
+            ?: return false
+        return channel.importance == NotificationManager.IMPORTANCE_NONE
     }
 
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
@@ -2152,6 +2199,18 @@ object PermissionChecker {
         putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
     }
 
+    fun notificationChannelSettingsIntent(context: Context): Intent = Intent(
+        Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS
+    ).apply {
+        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        putExtra(Settings.EXTRA_CHANNEL_ID, SafeLockApplication.PROTECTION_CHANNEL_ID)
+    }
+
+    fun appInfoIntent(context: Context): Intent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:\${context.packageName}")
+    )
+
     fun batteryOptimizationIntent(context: Context): Intent = Intent(
         Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
         Uri.parse("package:\${context.packageName}")
@@ -2168,6 +2227,13 @@ object PermissionChecker {
             DevicePolicyManager.EXTRA_ADD_EXPLANATION,
             "Protects SafeLock itself from accidental or unauthorized uninstallation. No wipe policies are requested."
         )
+    }
+
+    fun openSettingsSafely(context: Context, primaryIntent: Intent) {
+        val opened = runCatching { context.startActivity(primaryIntent) }.isSuccess
+        if (!opened) {
+            runCatching { context.startActivity(appInfoIntent(context)) }
+        }
     }
 }
 `,
@@ -2462,7 +2528,22 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    @Volatile
+    private var suppressSelfLockUntilElapsedMs: Long = 0L
+
+    fun suppressNextSelfLock(durationMs: Long = 60_000L) {
+        suppressSelfLockUntilElapsedMs = SystemClock.elapsedRealtime() + durationMs
+    }
+
+    fun clearSelfLockSuppression() {
+        suppressSelfLockUntilElapsedMs = 0L
+    }
+
     fun requireSelfAuthOnBackground() {
+        val now = SystemClock.elapsedRealtime()
+        if (now < suppressSelfLockUntilElapsedMs) {
+            return
+        }
         val prefs = _uiState.value.prefs
         if (prefs.hasPin && prefs.onboardingCompleted) {
             _uiState.update {
@@ -3837,6 +3918,8 @@ private fun EmergencyRecoveryDialog(
     content: `package com.safelock.app.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -3853,42 +3936,75 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.safelock.app.system.PermissionChecker
 import com.safelock.app.system.PermissionStatus
 
+private const val PREFS_UI_FLAGS = "safelock_ui_flags"
+private const val KEY_ASKED_NOTIFICATIONS = "asked_post_notifications"
+
 @Composable
 fun PermissionsScreen(
     permissions: PermissionStatus,
     isOnboarding: Boolean,
+    onLaunchingSystemSettings: () -> Unit,
     onRefreshPermissions: () -> Unit,
     onContinue: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
+    val uiPrefs = remember(context) {
+        context.getSharedPreferences(PREFS_UI_FLAGS, Context.MODE_PRIVATE)
+    }
+
+    var askedNotifications by remember {
+        mutableStateOf(uiPrefs.getBoolean(KEY_ASKED_NOTIFICATIONS, false))
+    }
+    var notifHint by remember { mutableStateOf<String?>(null) }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) {
+    ) { granted ->
+        if (!granted) {
+            notifHint = "Android blocked or skipped the popup. Tap \\"App Settings\\" below to turn Notifications on manually."
+        } else {
+            notifHint = null
+        }
         onRefreshPermissions()
     }
+
+    val openSettings = { intent: android.content.Intent ->
+        onLaunchingSystemSettings()
+        PermissionChecker.openSettingsSafely(context, intent)
+    }
+
+    val notificationsHealthy = permissions.notificationsGranted && !permissions.notificationChannelBlocked
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -3916,7 +4032,7 @@ fun PermissionsScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Grant required permissions for app locking, plus optional Website/Uninstall Guard and Device Admin self-protection.",
+                    text = "Enable Usage Access and Display Over Other Apps to lock apps, plus Notifications, Accessibility, and Device Admin for full protection.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -3925,27 +4041,56 @@ fun PermissionsScreen(
                     title = "Usage Access (Required)",
                     reason = "Detects when a locked app opens.",
                     granted = permissions.usageAccessGranted,
-                    onGrant = { runCatching { context.startActivity(PermissionChecker.usageAccessIntent()) } }
+                    onGrant = { openSettings(PermissionChecker.usageAccessIntent()) }
                 )
                 PermissionCard(
                     title = "Display Over Other Apps (Required)",
                     reason = "Opens the lock screen above locked apps on Android 10+.",
                     granted = permissions.overlayGranted,
-                    onGrant = {
-                        runCatching { context.startActivity(PermissionChecker.overlaySettingsIntent(context)) }
-                    }
+                    onGrant = { openSettings(PermissionChecker.overlaySettingsIntent(context)) }
                 )
                 PermissionCard(
-                    title = "Notifications (Required)",
-                    reason = "Shows the persistent 'SafeLock Vault active' notification.",
-                    granted = permissions.notificationsGranted,
-                    onGrant = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            runCatching {
-                                context.startActivity(PermissionChecker.notificationSettingsIntent(context))
+                    title = "Notifications (Recommended)",
+                    reason = when {
+                        permissions.notificationChannelBlocked ->
+                            "The 'App Protection' notification channel is turned off. Tap Grant to re-enable it."
+                        notifHint != null -> notifHint!!
+                        else -> "Shows the persistent 'SafeLock Vault active' status notification."
+                    },
+                    granted = notificationsHealthy,
+                    secondaryLabel = if (!notificationsHealthy) "App Settings" else null,
+                    onSecondaryClick = {
+                        openSettings(
+                            if (permissions.notificationChannelBlocked) {
+                                PermissionChecker.notificationChannelSettingsIntent(context)
+                            } else {
+                                PermissionChecker.notificationSettingsIntent(context)
                             }
+                        )
+                    },
+                    onGrant = {
+                        if (permissions.notificationChannelBlocked) {
+                            openSettings(PermissionChecker.notificationChannelSettingsIntent(context))
+                            return@PermissionCard
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val showRationale = activity?.let {
+                                ActivityCompat.shouldShowRequestPermissionRationale(
+                                    it,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                )
+                            } ?: false
+                            if (!askedNotifications || showRationale) {
+                                askedNotifications = true
+                                uiPrefs.edit().putBoolean(KEY_ASKED_NOTIFICATIONS, true).apply()
+                                onLaunchingSystemSettings()
+                                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                // Already denied permanently — open Android App Notification Settings directly.
+                                openSettings(PermissionChecker.notificationSettingsIntent(context))
+                            }
+                        } else {
+                            openSettings(PermissionChecker.notificationSettingsIntent(context))
                         }
                     }
                 )
@@ -3953,28 +4098,58 @@ fun PermissionsScreen(
                     title = "Ignore Battery Optimisation",
                     reason = "Prevents Android from killing background protection while idle.",
                     granted = permissions.batteryOptimizationIgnored,
-                    onGrant = {
-                        runCatching {
-                            context.startActivity(PermissionChecker.batteryOptimizationIntent(context))
-                        }
-                    }
+                    onGrant = { openSettings(PermissionChecker.batteryOptimizationIntent(context)) }
                 )
                 PermissionCard(
                     title = "Accessibility Service (Web & Uninstall)",
                     reason = "100% offline guard that checks browser address bars for locked domains (e.g. instagram.com) and intercepts uninstall confirmations. Installs are never blocked.",
                     granted = permissions.accessibilityGranted,
-                    onGrant = {
-                        runCatching { context.startActivity(PermissionChecker.accessibilitySettingsIntent()) }
-                    }
+                    onGrant = { openSettings(PermissionChecker.accessibilitySettingsIntent()) }
                 )
                 PermissionCard(
                     title = "Device Admin (Self-Uninstall Guard)",
                     reason = "Prevents removing SafeLock itself without authentication. Zero wipe policies requested.",
                     granted = permissions.deviceAdminGranted,
-                    onGrant = {
-                        runCatching { context.startActivity(PermissionChecker.deviceAdminIntent(context)) }
-                    }
+                    onGrant = { openSettings(PermissionChecker.deviceAdminIntent(context)) }
                 )
+
+                // Android 13-15 sideload Restricted Setting helper card
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "Android 13–15: Toggle greyed out?",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        Text(
+                            text = "If Android shows \\"Restricted setting\\" or blocks a toggle, tap Open App Info below, tap the top-right ⋮ menu, choose \\"Allow restricted settings\\", then return here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        OutlinedButton(
+                            onClick = { openSettings(PermissionChecker.appInfoIntent(context)) }
+                        ) {
+                            Text("Open App Info")
+                        }
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(18.dp))
@@ -3998,41 +4173,51 @@ private fun PermissionCard(
     title: String,
     reason: String,
     granted: Boolean,
+    secondaryLabel: String? = null,
+    onSecondaryClick: (() -> Unit)? = null,
     onGrant: () -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = reason,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = reason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (granted) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "$title granted",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    FilledTonalButton(onClick = onGrant) {
+                        Text("Grant")
+                    }
+                }
             }
-            if (granted) {
-                Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "$title granted",
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            } else {
-                FilledTonalButton(onClick = onGrant) {
-                    Text("Grant")
+            if (secondaryLabel != null && onSecondaryClick != null) {
+                TextButton(
+                    onClick = onSecondaryClick,
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Text(secondaryLabel)
                 }
             }
         }
@@ -5733,6 +5918,22 @@ class UninstallGuardMatcherTest {
     }
 
     @Test
+    fun neverBlocksSettingsAppInfoOrNotificationPages() {
+        assertFalse(
+            UninstallGuardMatcher.isUninstallConfirmation(
+                packageName = "com.android.settings",
+                visibleTextSamples = listOf("App info", "SafeLock", "Notifications", "Permissions", "Force stop", "Uninstall app")
+            )
+        )
+        assertFalse(
+            UninstallGuardMatcher.isUninstallConfirmation(
+                packageName = "com.android.settings",
+                visibleTextSamples = listOf("Restricted setting", "Allow restricted settings", "Uninstall?")
+            )
+        )
+    }
+
+    @Test
     fun blocksUninstallConfirmationDialogsInInstallerAndSettings() {
         assertTrue(
             UninstallGuardMatcher.isUninstallConfirmation(
@@ -5743,7 +5944,7 @@ class UninstallGuardMatcherTest {
         assertTrue(
             UninstallGuardMatcher.isUninstallConfirmation(
                 packageName = "com.android.settings",
-                visibleTextSamples = listOf("SafeLock", "Uninstall app", "OK")
+                visibleTextSamples = listOf("SafeLock", "Uninstall app", "OK", "Cancel")
             )
         )
     }
