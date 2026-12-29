@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.safelock.app.service.LockOverlayManager
 import com.safelock.app.service.LockSessionManager
 import com.safelock.app.ui.AppDestination
 import com.safelock.app.ui.LockContextKind
@@ -80,6 +81,7 @@ class MainActivity : FragmentActivity() {
                         isKeywordBlock = isKeywordBlock,
                         isWindowFocused = hasWindowFocusState,
                         onUnlocked = {
+                            LockOverlayManager.hide(applicationContext)
                             when (activeCtx) {
                                 LockContextKind.WEBSITE -> {
                                     blockedDomain?.let { LockSessionManager.markDomainUnlocked(it) }
@@ -192,6 +194,10 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyLockIntent(intent)
+        if (lockContext != null) {
+            LockOverlayManager.hide(applicationContext)
+            LockSessionManager.markLockScreenVisibility(true, lockTargetPackage)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -204,14 +210,22 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        LockOverlayManager.hide(applicationContext)
+        LockSessionManager.markLockScreenVisibility(lockContext != null, lockTargetPackage)
         viewModel.clearSelfLockSuppression()
         viewModel.refreshSystemStatus()
+        viewModel.ensureServiceRunningIfNeeded()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        LockSessionManager.markLockScreenVisibility(false)
     }
 
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
-            LockSessionManager.clearActiveLockTarget()
+            LockSessionManager.markLockScreenVisibility(false)
             if (lockContext == null) {
                 viewModel.requireSelfAuthOnBackground()
             }
@@ -253,6 +267,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun clearLockState() {
+        LockOverlayManager.hide(applicationContext)
         LockSessionManager.clearActiveLockTarget()
         lockContext = null
         lockTargetPackage = null
@@ -262,12 +277,12 @@ class MainActivity : FragmentActivity() {
 
     private fun returnToUnlockedApp(packageName: String) {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         }
-        finishAndRemoveTask()
         if (launchIntent != null) {
             runCatching { startActivity(launchIntent) }
         }
+        finishAndRemoveTask()
     }
 
     private fun navigateToPhoneHome() {

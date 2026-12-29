@@ -90,9 +90,28 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val engineSummary = when {
+                !state.prefs.protectionEnabled -> "Protection Paused"
+                state.isAppLockServiceRunning && state.isAccessibilityServiceRunning ->
+                    "Locked & Active (Instant + Service)"
+                state.isAccessibilityServiceRunning ->
+                    "Locked & Active (Instant Guard)"
+                state.isAppLockServiceRunning ->
+                    "Locked & Active (Foreground Service)"
+                else -> "Engine Stopped — Tap Restart"
+            }
+
             Card(
                 shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                colors = CardDefaults.cardColors(
+                    containerColor = when {
+                        state.prefs.protectionEnabled && state.isAnyLockEngineActive ->
+                            MaterialTheme.colorScheme.primaryContainer
+                        state.prefs.protectionEnabled ->
+                            MaterialTheme.colorScheme.errorContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                    }
+                )
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
                     Row(
@@ -102,20 +121,46 @@ fun HomeScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (state.prefs.protectionEnabled) "Vault Protection Active" else "Protection Paused",
+                                text = engineSummary,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = when {
+                                    state.prefs.protectionEnabled && !state.isAnyLockEngineActive ->
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    state.prefs.protectionEnabled ->
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
                             )
                             Text(
                                 text = "${state.prefs.lockedPackages.size} locked · ${state.prefs.authMethod.label} mode",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                color = when {
+                                    state.prefs.protectionEnabled && !state.isAnyLockEngineActive ->
+                                        MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+                                    state.prefs.protectionEnabled ->
+                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
                         Switch(
                             checked = state.prefs.protectionEnabled,
                             onCheckedChange = onToggleProtection
+                        )
+                    }
+                    if (state.prefs.protectionEnabled && !state.isAnyLockEngineActive) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        FilledTonalButton(onClick = { onToggleProtection(true) }) {
+                            Text("Restart Lock Engine")
+                        }
+                    }
+                    state.serviceStatusError?.let { err ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
                     Row(
@@ -159,13 +204,43 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
                             Text(
-                                text = "Restore required permissions to keep locking active.",
+                                text = "Restore Usage Access & Display Over Other Apps to lock apps.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
                         }
                         FilledTonalButton(onClick = onOpenPermissions) {
                             Text("Fix")
+                        }
+                    }
+                }
+            } else if (!state.permissions.accessibilityGranted && state.prefs.lockedPackages.isNotEmpty()) {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Enable Instant Guard (Recommended)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "Turn on SafeLock Accessibility for instant locking, website blocking, and uninstall guard.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        FilledTonalButton(onClick = onOpenPermissions) {
+                            Text("Enable")
                         }
                     }
                 }

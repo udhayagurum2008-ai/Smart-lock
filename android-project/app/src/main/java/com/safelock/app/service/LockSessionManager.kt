@@ -15,13 +15,37 @@ object LockSessionManager {
     var activeLockedPackage: String? = null
 
     @Volatile
+    var lastLockLaunchElapsedMs: Long = 0L
+
+    @Volatile
+    var isLockScreenVisible: Boolean = false
+
+    @Volatile
     var uninstallGraceUntilElapsedMs: Long = 0L
+
+    @Volatile
+    var lastObservedNonTransientPackage: String? = null
+
+    fun markLockLaunched(packageName: String, nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        activeLockedPackage = packageName
+        lastLockLaunchElapsedMs = nowElapsedMs
+    }
+
+    fun markLockScreenVisibility(visible: Boolean, packageName: String? = activeLockedPackage) {
+        isLockScreenVisible = visible
+        if (visible && packageName != null) {
+            activeLockedPackage = packageName
+        }
+    }
 
     fun markUnlocked(packageName: String) {
         unlockedAtElapsedMs[packageName] = SystemClock.elapsedRealtime()
+        lastObservedNonTransientPackage = packageName
         if (activeLockedPackage == packageName) {
             activeLockedPackage = null
+            lastLockLaunchElapsedMs = 0L
         }
+        isLockScreenVisible = false
     }
 
     fun markDomainUnlocked(domain: String) {
@@ -73,14 +97,29 @@ object LockSessionManager {
         return (nowElapsedMs - unlockedAtElapsedMs) < duration
     }
 
-    fun onForegroundAppChanged(previousPackage: String?, newPackage: String, timing: RelockTiming) {
-        if (timing == RelockTiming.IMMEDIATELY && previousPackage != null && previousPackage != newPackage) {
-            unlockedAtElapsedMs.remove(previousPackage)
+    fun onForegroundAppChanged(
+        newPackage: String,
+        selfPackageName: String,
+        timing: RelockTiming
+    ) {
+        if (newPackage == selfPackageName || LockDecisionEngine.isTransientPackage(newPackage)) {
+            return
         }
+        val prev = lastObservedNonTransientPackage
+        if (LockDecisionEngine.shouldRelockPreviousOnForegroundChange(prev, newPackage, selfPackageName, timing)) {
+            prev?.let { unlockedAtElapsedMs.remove(it) }
+        }
+        if (activeLockedPackage != null && activeLockedPackage != newPackage) {
+            activeLockedPackage = null
+            lastLockLaunchElapsedMs = 0L
+        }
+        lastObservedNonTransientPackage = newPackage
     }
 
     fun clearActiveLockTarget() {
         activeLockedPackage = null
+        lastLockLaunchElapsedMs = 0L
+        isLockScreenVisible = false
     }
 
     fun onScreenOff() {
@@ -88,6 +127,9 @@ object LockSessionManager {
         unlockedDomainsElapsedMs.clear()
         uninstallGraceUntilElapsedMs = 0L
         activeLockedPackage = null
+        lastLockLaunchElapsedMs = 0L
+        isLockScreenVisible = false
+        lastObservedNonTransientPackage = null
     }
 
     fun clearAll() {
@@ -95,5 +137,8 @@ object LockSessionManager {
         unlockedDomainsElapsedMs.clear()
         uninstallGraceUntilElapsedMs = 0L
         activeLockedPackage = null
+        lastLockLaunchElapsedMs = 0L
+        isLockScreenVisible = false
+        lastObservedNonTransientPackage = null
     }
 }

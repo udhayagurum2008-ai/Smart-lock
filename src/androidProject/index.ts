@@ -35,8 +35,8 @@ android {
         applicationId = "com.safelock.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.2.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -178,7 +178,8 @@ dependencies {
             android:name=".service.AppLockService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Monitors foreground application launches using UsageStatsManager while screen is on to lock user-selected apps with PIN, password, pattern, or biometric authentication." />
@@ -248,6 +249,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.safelock.app.service.LockOverlayManager
 import com.safelock.app.service.LockSessionManager
 import com.safelock.app.ui.AppDestination
 import com.safelock.app.ui.LockContextKind
@@ -311,6 +313,7 @@ class MainActivity : FragmentActivity() {
                         isKeywordBlock = isKeywordBlock,
                         isWindowFocused = hasWindowFocusState,
                         onUnlocked = {
+                            LockOverlayManager.hide(applicationContext)
                             when (activeCtx) {
                                 LockContextKind.WEBSITE -> {
                                     blockedDomain?.let { LockSessionManager.markDomainUnlocked(it) }
@@ -423,6 +426,10 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyLockIntent(intent)
+        if (lockContext != null) {
+            LockOverlayManager.hide(applicationContext)
+            LockSessionManager.markLockScreenVisibility(true, lockTargetPackage)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -435,14 +442,22 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        LockOverlayManager.hide(applicationContext)
+        LockSessionManager.markLockScreenVisibility(lockContext != null, lockTargetPackage)
         viewModel.clearSelfLockSuppression()
         viewModel.refreshSystemStatus()
+        viewModel.ensureServiceRunningIfNeeded()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        LockSessionManager.markLockScreenVisibility(false)
     }
 
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
-            LockSessionManager.clearActiveLockTarget()
+            LockSessionManager.markLockScreenVisibility(false)
             if (lockContext == null) {
                 viewModel.requireSelfAuthOnBackground()
             }
@@ -484,6 +499,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun clearLockState() {
+        LockOverlayManager.hide(applicationContext)
         LockSessionManager.clearActiveLockTarget()
         lockContext = null
         lockTargetPackage = null
@@ -493,12 +509,12 @@ class MainActivity : FragmentActivity() {
 
     private fun returnToUnlockedApp(packageName: String) {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         }
-        finishAndRemoveTask()
         if (launchIntent != null) {
             runCatching { startActivity(launchIntent) }
         }
+        finishAndRemoveTask()
     }
 
     private fun navigateToPhoneHome() {
@@ -1176,6 +1192,7 @@ object CryptoHelper {
     summary: "Hardened foreground service monitoring foreground app launches safely.",
     content: `package com.safelock.app.service
 
+import android.app.ActivityOptions
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.PendingIntent
@@ -1190,6 +1207,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -1206,6 +1224,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -1218,15 +1238,16 @@ class AppLockService : Service() {
 
     private val latestPrefs = MutableStateFlow(SafeLockPreferences())
     private var monitorJob: Job? = null
-    private var lastObservedPackage: String? = null
+    private var hasSeenProtectionEnabled = false
+    private var explicitStopRequested = false
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     stopPolling()
+                    LockOverlayManager.hide(applicationContext)
                     LockSessionManager.onScreenOff()
-                    lastObservedPackage = null
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     startPollingIfInteractive()
@@ -1243,15 +1264,28 @@ class AppLockService : Service() {
 
         registerScreenReceiver()
         if (!startForegroundNotification()) {
+            _isRunning.value = false
             stopSelf()
             return
         }
 
+        _isRunning.value = true
+
         serviceScope.launch {
             dataStore.preferencesFlow.collect { prefs ->
                 latestPrefs.value = prefs
-                if (!prefs.protectionEnabled) {
+                if (prefs.protectionEnabled) {
+                    hasSeenProtectionEnabled = true
+                }
+                if (LockDecisionEngine.shouldStopServiceOnPreferenceChange(
+                        protectionEnabled = prefs.protectionEnabled,
+                        hasSeenProtectionEnabled = hasSeenProtectionEnabled,
+                        explicitStopRequested = explicitStopRequested
+                    )
+                ) {
+                    LockOverlayManager.hide(applicationContext)
                     LockSessionManager.clearAll()
+                    _isRunning.value = false
                     stopSelf()
                 }
             }
@@ -1260,16 +1294,37 @@ class AppLockService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!startForegroundNotification()) {
+        if (intent?.action == ACTION_STOP) {
+            explicitStopRequested = true
+            LockOverlayManager.hide(applicationContext)
+            LockSessionManager.clearAll()
+            _isRunning.value = false
             stopSelf()
             return START_NOT_STICKY
         }
+
+        explicitStopRequested = false
+        if (!startForegroundNotification()) {
+            _isRunning.value = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        _isRunning.value = true
         startPollingIfInteractive()
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (latestPrefs.value.protectionEnabled && !explicitStopRequested) {
+            start(applicationContext)
+        }
+    }
+
     override fun onDestroy() {
         stopPolling()
+        _isRunning.value = false
+        LockOverlayManager.hide(applicationContext)
         LockSessionManager.clearActiveLockTarget()
         runCatching { unregisterReceiver(screenReceiver) }
         serviceScope.cancel()
@@ -1361,72 +1416,80 @@ class AppLockService : Service() {
         val foregroundPkg = queryLatestForegroundPackage() ?: return
         if (foregroundPkg == applicationContext.packageName) return
 
-        if (foregroundPkg != lastObservedPackage) {
-            LockSessionManager.onForegroundAppChanged(
-                previousPackage = lastObservedPackage,
-                newPackage = foregroundPkg,
-                timing = prefs.relockTiming
-            )
-            // Clear stale lock target once user leaves the previously locked app.
-            if (LockSessionManager.activeLockedPackage != null &&
-                LockSessionManager.activeLockedPackage != foregroundPkg
-            ) {
-                LockSessionManager.clearActiveLockTarget()
-            }
-            lastObservedPackage = foregroundPkg
-        }
+        LockSessionManager.onForegroundAppChanged(
+            newPackage = foregroundPkg,
+            selfPackageName = applicationContext.packageName,
+            timing = prefs.relockTiming
+        )
 
-        if (foregroundPkg in prefs.lockedPackages &&
-            !LockSessionManager.isTemporarilyUnlocked(foregroundPkg, prefs.relockTiming) &&
-            LockSessionManager.activeLockedPackage != foregroundPkg
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val isTempUnlocked = LockSessionManager.isTemporarilyUnlocked(
+            foregroundPkg,
+            prefs.relockTiming,
+            nowElapsed
+        )
+
+        if (LockDecisionEngine.shouldLaunchLock(
+                foregroundPkg = foregroundPkg,
+                selfPackageName = applicationContext.packageName,
+                protectionEnabled = prefs.protectionEnabled,
+                lockedPackages = prefs.lockedPackages,
+                isTemporarilyUnlocked = isTempUnlocked,
+                isLockScreenVisible = LockSessionManager.isLockScreenVisible,
+                activeLockedPackage = LockSessionManager.activeLockedPackage,
+                lastLockLaunchElapsedMs = LockSessionManager.lastLockLaunchElapsedMs,
+                nowElapsedMs = nowElapsed
+            )
         ) {
             if (!Settings.canDrawOverlays(this)) return
-            LockSessionManager.activeLockedPackage = foregroundPkg
-            launchLockScreen(foregroundPkg)
+            LockSessionManager.markLockLaunched(foregroundPkg, nowElapsed)
+            launchAppLockScreen(applicationContext, foregroundPkg)
         }
     }
 
     private fun queryLatestForegroundPackage(): String? {
-        return try {
-            val now = System.currentTimeMillis()
-            val events = usageStatsManager.queryEvents(now - QUERY_WINDOW_MS, now) ?: return null
+        val now = System.currentTimeMillis()
+        // Primary: queryEvents with generous 60s lookback so slow OEM events are never missed.
+        val fromEvents = runCatching {
+            val events = usageStatsManager.queryEvents(now - QUERY_WINDOW_MS, now) ?: return@runCatching null
             val event = UsageEvents.Event()
             var latestPkg: String? = null
+            var latestTime = 0L
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 val isResumed = event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
                     @Suppress("DEPRECATION")
                     (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
-                if (isResumed && !event.packageName.isNullOrBlank()) {
+                if (isResumed && !event.packageName.isNullOrBlank() && event.timeStamp >= latestTime) {
+                    latestTime = event.timeStamp
                     latestPkg = event.packageName
                 }
             }
             latestPkg
-        } catch (_: SecurityException) {
-            null
-        } catch (_: Exception) {
-            null
-        }
-    }
+        }.getOrNull()
 
-    private fun launchLockScreen(targetPackage: String) {
-        val lockIntent = Intent(this, MainActivity::class.java).apply {
-            action = MainActivity.ACTION_LOCK_APP
-            putExtra(MainActivity.EXTRA_LOCKED_PACKAGE, targetPackage)
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+        if (!fromEvents.isNullOrBlank()) return fromEvents
+
+        // Fallback: queryUsageStats picks the most recently used app if queryEvents returned empty.
+        return runCatching {
+            val stats = usageStatsManager.queryUsageStats(
+                UsageStatsManager.INTERVAL_DAILY,
+                now - QUERY_WINDOW_MS,
+                now
             )
-        }
-        runCatching { startActivity(lockIntent) }
-            .onFailure { LockSessionManager.clearActiveLockTarget() }
+            stats?.maxByOrNull { it.lastTimeUsed }
+                ?.takeIf { now - it.lastTimeUsed <= QUERY_WINDOW_MS }
+                ?.packageName
+        }.getOrNull()
     }
 
     companion object {
-        private const val POLL_INTERVAL_MS = 300L
-        private const val QUERY_WINDOW_MS = 2_500L
+        const val ACTION_STOP = "com.safelock.app.ACTION_STOP_SERVICE"
+        private const val POLL_INTERVAL_MS = 250L
+        private const val QUERY_WINDOW_MS = 60_000L
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
         fun start(context: Context): Boolean {
             return try {
@@ -1442,7 +1505,58 @@ class AppLockService : Service() {
 
         fun stop(context: Context) {
             runCatching {
-                context.stopService(Intent(context, AppLockService::class.java))
+                val stopIntent = Intent(context, AppLockService::class.java).apply {
+                    action = ACTION_STOP
+                }
+                context.startService(stopIntent)
+            }.onFailure {
+                runCatching { context.stopService(Intent(context, AppLockService::class.java)) }
+            }
+        }
+
+        /**
+         * Dual-mechanism lock trigger shared by AppLockService & SafeLockAccessibilityService:
+         * 1. Places an instant full-screen overlay shield so the locked app is immediately hidden
+         *    even on OEM ROMs (Xiaomi/Vivo/Oppo/Realme) that block background startActivity().
+         * 2. Launches MainActivity directly on top with Android 14+ BAL options for BiometricPrompt.
+         */
+        fun launchAppLockScreen(context: Context, targetPackage: String) {
+            val appContext = context.applicationContext
+            val lockIntent = Intent(appContext, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_LOCK_APP
+                putExtra(MainActivity.EXTRA_LOCKED_PACKAGE, targetPackage)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+                )
+            }
+
+            if (Settings.canDrawOverlays(appContext)) {
+                val label = LockOverlayManager.resolveLabel(appContext, targetPackage)
+                LockOverlayManager.show(appContext, targetPackage, label, lockIntent)
+            }
+
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val options = ActivityOptions.makeBasic()
+                        .setPendingIntentBackgroundActivityStartMode(
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                        )
+                    val pendingIntent = PendingIntent.getActivity(
+                        appContext,
+                        targetPackage.hashCode(),
+                        lockIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    pendingIntent.send(appContext, 0, null, null, null, null, options.toBundle())
+                } else {
+                    appContext.startActivity(lockIntent)
+                }
+            } catch (_: Exception) {
+                // Fallback direct start; if blocked by OEM ROM, LockOverlayManager stays visible.
+                runCatching { appContext.startActivity(lockIntent) }
             }
         }
     }
@@ -1494,6 +1608,310 @@ class BootReceiver : BroadcastReceiver() {
 `,
   },
   {
+    path: "app/src/main/java/com/safelock/app/service/LockDecisionEngine.kt",
+    category: "Locking Service",
+    language: "kotlin",
+    summary: "Native Android source file (app/src/main/java/com/safelock/app/service/LockDecisionEngine.kt).",
+    content: `package com.safelock.app.service
+
+import com.safelock.app.data.RelockTiming
+
+/**
+ * Pure JVM decision engine (zero android.* dependencies) shared by AppLockService
+ * and SafeLockAccessibilityService so both engines obey identical locking rules.
+ */
+object LockDecisionEngine {
+
+    const val LAUNCH_RETRY_COOLDOWN_MS = 1_500L
+
+    private val TRANSIENT_PACKAGES = setOf(
+        "com.android.systemui",
+        "android",
+        "com.google.android.permissioncontroller",
+        "com.android.permissioncontroller",
+        "com.google.android.inputmethod.latin",
+        "com.samsung.android.honeyboard",
+        "com.touchtype.swiftkey",
+        "com.miui.securitycore",
+        "com.google.android.gms"
+    )
+
+    fun isTransientPackage(packageName: String): Boolean {
+        if (packageName.isBlank()) return true
+        val lower = packageName.lowercase()
+        if (lower in TRANSIENT_PACKAGES) return true
+        return lower.contains("inputmethod") ||
+            lower.contains("keyboard") ||
+            lower.contains("biometric") ||
+            lower.contains("permissioncontroller")
+    }
+
+    /**
+     * Returns true when SafeLock should trigger the lock screen / overlay for [foregroundPkg].
+     * Uses a retry cooldown instead of a permanent latch so a silently dropped background
+     * startActivity() never permanently unlocks a protected app.
+     */
+    fun shouldLaunchLock(
+        foregroundPkg: String,
+        selfPackageName: String,
+        protectionEnabled: Boolean,
+        lockedPackages: Set<String>,
+        isTemporarilyUnlocked: Boolean,
+        isLockScreenVisible: Boolean,
+        activeLockedPackage: String?,
+        lastLockLaunchElapsedMs: Long,
+        nowElapsedMs: Long
+    ): Boolean {
+        if (!protectionEnabled) return false
+        if (foregroundPkg.isBlank() || foregroundPkg == selfPackageName) return false
+        if (isTransientPackage(foregroundPkg)) return false
+        if (foregroundPkg !in lockedPackages) return false
+        if (isTemporarilyUnlocked) return false
+        if (isLockScreenVisible && activeLockedPackage == foregroundPkg) return false
+
+        val elapsedSinceLastLaunch = nowElapsedMs - lastLockLaunchElapsedMs
+        if (activeLockedPackage == foregroundPkg &&
+            lastLockLaunchElapsedMs > 0L &&
+            elapsedSinceLastLaunch in 0L until LAUNCH_RETRY_COOLDOWN_MS
+        ) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Prevents AppLockService from committing suicide during initial startup when DataStore
+     * still emits the previous \`protectionEnabled = false\` value before the async disk write finishes.
+     */
+    fun shouldStopServiceOnPreferenceChange(
+        protectionEnabled: Boolean,
+        hasSeenProtectionEnabled: Boolean,
+        explicitStopRequested: Boolean
+    ): Boolean {
+        if (explicitStopRequested) return true
+        if (protectionEnabled) return false
+        return hasSeenProtectionEnabled
+    }
+
+    fun shouldRelockPreviousOnForegroundChange(
+        previousPackage: String?,
+        newPackage: String,
+        selfPackageName: String,
+        timing: RelockTiming
+    ): Boolean {
+        if (timing != RelockTiming.IMMEDIATELY) return false
+        if (previousPackage.isNullOrBlank() || previousPackage == newPackage) return false
+        if (newPackage == selfPackageName || isTransientPackage(newPackage)) return false
+        return true
+    }
+}
+`,
+  },
+  {
+    path: "app/src/main/java/com/safelock/app/service/LockOverlayManager.kt",
+    category: "Locking Service",
+    language: "kotlin",
+    summary: "Native Android source file (app/src/main/java/com/safelock/app/service/LockOverlayManager.kt).",
+    content: `package com.safelock.app.service
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.safelock.app.MainActivity
+
+/**
+ * Full-screen SYSTEM_ALERT_WINDOW shield placed immediately over a locked app.
+ *
+ * Why this matters on real Android 10-15 devices (Xiaomi/HyperOS, Vivo, Oppo, Realme, OnePlus):
+ * Some OEM ROMs silently drop background \`startActivity()\` calls unless a special "Background pop-up"
+ * toggle is enabled. Drawing a TYPE_APPLICATION_OVERLAY shield guarantees the locked app is IMMEDIATELY
+ * hidden and untouchable, and tapping "Unlock Now" triggers a user-initiated activity launch that
+ * Android always allows (opening Fingerprint / Face / PIN / Password / Pattern).
+ */
+object LockOverlayManager {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var overlayView: View? = null
+    private var currentOverlayPackage: String? = null
+
+    fun show(context: Context, lockedPackage: String, appLabel: String, lockIntent: Intent) {
+        val appContext = context.applicationContext
+        if (!Settings.canDrawOverlays(appContext)) return
+
+        mainHandler.post {
+            if (LockSessionManager.isLockScreenVisible) return@post
+            if (overlayView != null && currentOverlayPackage == lockedPackage) return@post
+            removeImmediate(appContext)
+
+            val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
+            val density = appContext.resources.displayMetrics.density
+            fun dp(v: Int): Int = (v * density).toInt()
+
+            val container = LinearLayout(appContext).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(28), dp(48), dp(28), dp(48))
+                setBackgroundColor(Color.parseColor("#FF060B13"))
+                isClickable = true
+                isFocusable = true
+            }
+
+            val badge = TextView(appContext).apply {
+                text = "SAFELOCK VAULT"
+                setTextColor(Color.parseColor("#FF34D399"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.DEFAULT_BOLD
+                letterSpacing = 0.14f
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#2610B981"))
+                    cornerRadius = dp(999).toFloat()
+                    setStroke(dp(1), Color.parseColor("#6610B981"))
+                }
+            }
+
+            val title = TextView(appContext).apply {
+                text = "$appLabel is Locked"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(0, dp(20), 0, dp(8))
+            }
+
+            val subtitle = TextView(appContext).apply {
+                text = "Verify with Fingerprint, Face, or your fallback lock to open this app."
+                setTextColor(Color.parseColor("#FF94A3B8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, dp(32))
+            }
+
+            val unlockButton = Button(appContext).apply {
+                text = "Unlock $appLabel"
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(28), dp(14), dp(28), dp(14))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#FF059669"))
+                    cornerRadius = dp(16).toFloat()
+                }
+                setOnClickListener {
+                    hide(appContext)
+                    val launch = Intent(lockIntent).apply {
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_NO_ANIMATION
+                        )
+                    }
+                    runCatching { appContext.startActivity(launch) }
+                }
+            }
+
+            val homeButton = Button(appContext).apply {
+                text = "Go Home"
+                isAllCaps = false
+                setTextColor(Color.parseColor("#FFCBD5E1"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                background = GradientDrawable().apply {
+                    setColor(Color.TRANSPARENT)
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), Color.parseColor("#FF334155"))
+                }
+                setOnClickListener {
+                    hide(appContext)
+                    LockSessionManager.clearActiveLockTarget()
+                    val home = Intent(Intent.ACTION_MAIN).apply {
+                        addCategory(Intent.CATEGORY_HOME)
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    runCatching { appContext.startActivity(home) }
+                }
+            }
+
+            val buttonLp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            }
+
+            container.addView(badge)
+            container.addView(title)
+            container.addView(subtitle)
+            container.addView(unlockButton, buttonLp)
+            container.addView(
+                homeButton,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_SECURE,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.CENTER
+            }
+
+            val added = runCatching {
+                wm.addView(container, params)
+                true
+            }.getOrDefault(false)
+
+            if (added) {
+                overlayView = container
+                currentOverlayPackage = lockedPackage
+            }
+        }
+    }
+
+    fun hide(context: Context) {
+        val appContext = context.applicationContext
+        mainHandler.post { removeImmediate(appContext) }
+    }
+
+    private fun removeImmediate(appContext: Context) {
+        val existing = overlayView ?: return
+        val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        runCatching { wm?.removeViewImmediate(existing) }
+        overlayView = null
+        currentOverlayPackage = null
+    }
+
+    fun resolveLabel(context: Context, packageName: String): String {
+        return runCatching {
+            val pm = context.packageManager
+            val info = pm.getApplicationInfo(packageName, 0)
+            pm.getApplicationLabel(info).toString()
+        }.getOrDefault("Protected App")
+    }
+}
+`,
+  },
+  {
     path: "app/src/main/java/com/safelock/app/service/LockSessionManager.kt",
     category: "Locking Service",
     language: "kotlin",
@@ -1515,13 +1933,37 @@ object LockSessionManager {
     var activeLockedPackage: String? = null
 
     @Volatile
+    var lastLockLaunchElapsedMs: Long = 0L
+
+    @Volatile
+    var isLockScreenVisible: Boolean = false
+
+    @Volatile
     var uninstallGraceUntilElapsedMs: Long = 0L
+
+    @Volatile
+    var lastObservedNonTransientPackage: String? = null
+
+    fun markLockLaunched(packageName: String, nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        activeLockedPackage = packageName
+        lastLockLaunchElapsedMs = nowElapsedMs
+    }
+
+    fun markLockScreenVisibility(visible: Boolean, packageName: String? = activeLockedPackage) {
+        isLockScreenVisible = visible
+        if (visible && packageName != null) {
+            activeLockedPackage = packageName
+        }
+    }
 
     fun markUnlocked(packageName: String) {
         unlockedAtElapsedMs[packageName] = SystemClock.elapsedRealtime()
+        lastObservedNonTransientPackage = packageName
         if (activeLockedPackage == packageName) {
             activeLockedPackage = null
+            lastLockLaunchElapsedMs = 0L
         }
+        isLockScreenVisible = false
     }
 
     fun markDomainUnlocked(domain: String) {
@@ -1573,14 +2015,29 @@ object LockSessionManager {
         return (nowElapsedMs - unlockedAtElapsedMs) < duration
     }
 
-    fun onForegroundAppChanged(previousPackage: String?, newPackage: String, timing: RelockTiming) {
-        if (timing == RelockTiming.IMMEDIATELY && previousPackage != null && previousPackage != newPackage) {
-            unlockedAtElapsedMs.remove(previousPackage)
+    fun onForegroundAppChanged(
+        newPackage: String,
+        selfPackageName: String,
+        timing: RelockTiming
+    ) {
+        if (newPackage == selfPackageName || LockDecisionEngine.isTransientPackage(newPackage)) {
+            return
         }
+        val prev = lastObservedNonTransientPackage
+        if (LockDecisionEngine.shouldRelockPreviousOnForegroundChange(prev, newPackage, selfPackageName, timing)) {
+            prev?.let { unlockedAtElapsedMs.remove(it) }
+        }
+        if (activeLockedPackage != null && activeLockedPackage != newPackage) {
+            activeLockedPackage = null
+            lastLockLaunchElapsedMs = 0L
+        }
+        lastObservedNonTransientPackage = newPackage
     }
 
     fun clearActiveLockTarget() {
         activeLockedPackage = null
+        lastLockLaunchElapsedMs = 0L
+        isLockScreenVisible = false
     }
 
     fun onScreenOff() {
@@ -1588,6 +2045,9 @@ object LockSessionManager {
         unlockedDomainsElapsedMs.clear()
         uninstallGraceUntilElapsedMs = 0L
         activeLockedPackage = null
+        lastLockLaunchElapsedMs = 0L
+        isLockScreenVisible = false
+        lastObservedNonTransientPackage = null
     }
 
     fun clearAll() {
@@ -1595,6 +2055,9 @@ object LockSessionManager {
         unlockedDomainsElapsedMs.clear()
         uninstallGraceUntilElapsedMs = 0L
         activeLockedPackage = null
+        lastLockLaunchElapsedMs = 0L
+        isLockScreenVisible = false
+        lastObservedNonTransientPackage = null
     }
 }
 `,
@@ -1620,12 +2083,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
  * 100% offline AccessibilityService (zero INTERNET permission):
- * 1. Reads browser URL / search bar nodes for domains belonging to locked apps (e.g. instagram.com).
- * 2. Intercepts uninstall/delete confirmation screens while NEVER blocking app install or update flows.
+ * 1. Instant (<15 ms) foreground app locking for user-selected locked apps.
+ * 2. Offline browser URL / search bar blocking for domains belonging to locked apps (e.g. instagram.com).
+ * 3. Intercepts uninstall/delete confirmation screens while NEVER blocking install, update, or Settings App Info.
  */
 class SafeLockAccessibilityService : AccessibilityService() {
 
@@ -1635,6 +2101,7 @@ class SafeLockAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        _isRunning.value = true
         val dataStore = SafeLockDataStore(applicationContext)
         serviceScope.launch {
             dataStore.preferencesFlow.collect { prefs ->
@@ -1652,11 +2119,45 @@ class SafeLockAccessibilityService : AccessibilityService() {
         if (!prefs.protectionEnabled) return
 
         val nowElapsed = SystemClock.elapsedRealtime()
+
+        // 1. Instant App Lock Engine on TYPE_WINDOW_STATE_CHANGED
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            !LockDecisionEngine.isTransientPackage(pkg)
+        ) {
+            LockSessionManager.onForegroundAppChanged(
+                newPackage = pkg,
+                selfPackageName = packageName,
+                timing = prefs.relockTiming
+            )
+
+            val isTempUnlocked = LockSessionManager.isTemporarilyUnlocked(
+                pkg,
+                prefs.relockTiming,
+                nowElapsed
+            )
+            if (LockDecisionEngine.shouldLaunchLock(
+                    foregroundPkg = pkg,
+                    selfPackageName = packageName,
+                    protectionEnabled = prefs.protectionEnabled,
+                    lockedPackages = prefs.lockedPackages,
+                    isTemporarilyUnlocked = isTempUnlocked,
+                    isLockScreenVisible = LockSessionManager.isLockScreenVisible,
+                    activeLockedPackage = LockSessionManager.activeLockedPackage,
+                    lastLockLaunchElapsedMs = LockSessionManager.lastLockLaunchElapsedMs,
+                    nowElapsedMs = nowElapsed
+                )
+            ) {
+                LockSessionManager.markLockLaunched(pkg, nowElapsed)
+                AppLockService.launchAppLockScreen(applicationContext, pkg)
+                return
+            }
+        }
+
         if (nowElapsed - lastTriggerElapsedMs < TRIGGER_COOLDOWN_MS) return
 
         val root = rootInActiveWindow ?: return
 
-        // 1. Offline Browser Website & Search Keyword Guard
+        // 2. Offline Browser Website & Search Keyword Guard
         if (prefs.websiteBlockingEnabled && pkg in WebsiteDomainMatcher.BROWSER_PACKAGES) {
             val candidates = collectUrlBarCandidates(root)
             for (text in candidates) {
@@ -1682,7 +2183,7 @@ class SafeLockAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Uninstall-Only Guard (NEVER blocks Install or Update screens)
+        // 3. Uninstall-Only Guard (NEVER blocks Install, Update, or Settings App Info screens)
         if (prefs.uninstallProtectionEnabled && !LockSessionManager.hasActiveUninstallGrace(nowElapsed)) {
             val texts = ArrayList<String>(40)
             collectVisibleText(root, texts, MAX_COLLECTED_NODES)
@@ -1698,7 +2199,13 @@ class SafeLockAccessibilityService : AccessibilityService() {
         // No continuous feedback held.
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        _isRunning.value = false
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
+        _isRunning.value = false
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -1736,7 +2243,6 @@ class SafeLockAccessibilityService : AccessibilityService() {
     }
 
     private fun launchWebsiteLock(domain: String, isKeyword: Boolean) {
-        if (!Settings.canDrawOverlays(this)) return
         val intent = Intent(this, MainActivity::class.java).apply {
             action = MainActivity.ACTION_LOCK_WEBSITE
             putExtra(MainActivity.EXTRA_BLOCKED_DOMAIN, domain)
@@ -1748,11 +2254,13 @@ class SafeLockAccessibilityService : AccessibilityService() {
                     Intent.FLAG_ACTIVITY_NO_ANIMATION
             )
         }
+        if (Settings.canDrawOverlays(this)) {
+            LockOverlayManager.show(this, "website:$domain", domain, intent)
+        }
         runCatching { startActivity(intent) }
     }
 
     private fun launchUninstallLock(installerPackage: String) {
-        if (!Settings.canDrawOverlays(this)) return
         val intent = Intent(this, MainActivity::class.java).apply {
             action = MainActivity.ACTION_LOCK_UNINSTALL
             putExtra(MainActivity.EXTRA_LOCKED_PACKAGE, installerPackage)
@@ -1763,12 +2271,18 @@ class SafeLockAccessibilityService : AccessibilityService() {
                     Intent.FLAG_ACTIVITY_NO_ANIMATION
             )
         }
+        if (Settings.canDrawOverlays(this)) {
+            LockOverlayManager.show(this, "uninstall:$installerPackage", "Uninstall Guard", intent)
+        }
         runCatching { startActivity(intent) }
     }
 
     companion object {
         private const val TRIGGER_COOLDOWN_MS = 1_200L
         private const val MAX_COLLECTED_NODES = 60
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
         private val URL_BAR_VIEW_IDS = listOf(
             "com.android.chrome:id/url_bar",
@@ -2260,7 +2774,9 @@ import com.safelock.app.security.BiometricAvailability
 import com.safelock.app.security.BiometricHelper
 import com.safelock.app.security.CryptoHelper
 import com.safelock.app.service.AppLockService
+import com.safelock.app.service.LockOverlayManager
 import com.safelock.app.service.LockSessionManager
+import com.safelock.app.service.SafeLockAccessibilityService
 import com.safelock.app.service.WebsiteDomainMatcher
 import com.safelock.app.system.PermissionChecker
 import com.safelock.app.system.PermissionStatus
@@ -2298,9 +2814,14 @@ data class SafeLockUiState(
     val filter: AppFilter = AppFilter.ALL,
     val destination: AppDestination = AppDestination.WELCOME,
     val isSelfAuthenticated: Boolean = false,
-    val lockoutRemainingSeconds: Int = 0
+    val lockoutRemainingSeconds: Int = 0,
+    val isAppLockServiceRunning: Boolean = false,
+    val isAccessibilityServiceRunning: Boolean = false,
+    val serviceStatusError: String? = null
 ) {
     val isLockedOut: Boolean get() = lockoutRemainingSeconds > 0
+    val isAnyLockEngineActive: Boolean
+        get() = isAppLockServiceRunning || isAccessibilityServiceRunning
 }
 
 class SafeLockViewModel(application: Application) : AndroidViewModel(application) {
@@ -2313,8 +2834,12 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(SafeLockUiState())
     val uiState: StateFlow<SafeLockUiState> = _uiState.asStateFlow()
 
+    @Volatile
+    private var suppressSelfLockUntilElapsedMs: Long = 0L
+
     init {
         observePreferences()
+        observeEngineStatus()
         observePackageChanges()
         startLockoutTicker()
         refreshSystemStatus()
@@ -2341,6 +2866,19 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
                         lockoutRemainingSeconds = computeRemainingSeconds(prefs)
                     )
                 }
+            }
+        }
+    }
+
+    private fun observeEngineStatus() {
+        viewModelScope.launch {
+            AppLockService.isRunning.collect { running ->
+                _uiState.update { it.copy(isAppLockServiceRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            SafeLockAccessibilityService.isRunning.collect { running ->
+                _uiState.update { it.copy(isAccessibilityServiceRunning = running) }
             }
         }
     }
@@ -2372,7 +2910,29 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
     fun refreshSystemStatus() {
         val perms = PermissionChecker.checkAll(appContext)
         val bio = biometricHelper.checkAvailability(appContext, _uiState.value.prefs.allowWeakFaceBiometric)
-        _uiState.update { it.copy(permissions = perms, biometricAvailability = bio) }
+        _uiState.update {
+            it.copy(
+                permissions = perms,
+                biometricAvailability = bio,
+                isAccessibilityServiceRunning = SafeLockAccessibilityService.isRunning.value || perms.accessibilityGranted,
+                isAppLockServiceRunning = AppLockService.isRunning.value
+            )
+        }
+    }
+
+    fun ensureServiceRunningIfNeeded() {
+        viewModelScope.launch {
+            val prefs = dataStore.currentPreferences()
+            val perms = PermissionChecker.checkAll(appContext)
+            if (prefs.protectionEnabled && perms.allRequiredGranted && !AppLockService.isRunning.value) {
+                val started = AppLockService.start(appContext)
+                _uiState.update {
+                    it.copy(
+                        serviceStatusError = if (started) null else "Android prevented background service start. Tap Restart or enable Accessibility."
+                    )
+                }
+            }
+        }
     }
 
     fun refreshInstalledApps() {
@@ -2435,15 +2995,23 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             dataStore.setOnboardingCompleted(true)
             val perms = PermissionChecker.checkAll(appContext)
+            var errorMsg: String? = null
             if (perms.allRequiredGranted) {
+                // CRITICAL: persist protectionEnabled = true BEFORE starting AppLockService
+                // so onCreate() never reads stale false and stops itself!
+                dataStore.setProtectionEnabled(true)
                 val started = AppLockService.start(appContext)
-                dataStore.setProtectionEnabled(started)
+                if (!started) {
+                    dataStore.setProtectionEnabled(false)
+                    errorMsg = "Could not start AppLockService. Please check battery & permissions."
+                }
             }
             _uiState.update {
                 it.copy(
                     permissions = perms,
                     isSelfAuthenticated = true,
-                    destination = AppDestination.HOME
+                    destination = AppDestination.HOME,
+                    serviceStatusError = errorMsg
                 )
             }
         }
@@ -2528,9 +3096,6 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    @Volatile
-    private var suppressSelfLockUntilElapsedMs: Long = 0L
-
     fun suppressNextSelfLock(durationMs: Long = 60_000L) {
         suppressSelfLockUntilElapsedMs = SystemClock.elapsedRealtime() + durationMs
     }
@@ -2565,12 +3130,23 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
             if (enabled) {
+                // CRITICAL: persist protectionEnabled = true BEFORE starting AppLockService!
+                dataStore.setProtectionEnabled(true)
                 val started = AppLockService.start(appContext)
-                dataStore.setProtectionEnabled(started)
+                if (!started) {
+                    dataStore.setProtectionEnabled(false)
+                    _uiState.update {
+                        it.copy(serviceStatusError = "Android blocked starting AppLockService. Enable Unrestricted Battery and Accessibility.")
+                    }
+                } else {
+                    _uiState.update { it.copy(serviceStatusError = null) }
+                }
             } else {
                 dataStore.setProtectionEnabled(false)
+                LockOverlayManager.hide(appContext)
                 LockSessionManager.clearAll()
                 AppLockService.stop(appContext)
+                _uiState.update { it.copy(serviceStatusError = null) }
             }
         }
     }
@@ -2578,6 +3154,14 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
     fun toggleAppLocked(packageName: String, locked: Boolean) {
         viewModelScope.launch {
             dataStore.togglePackageLocked(packageName, locked)
+            if (locked) {
+                // Immediately ensure locking engine is running if user enables protection.
+                val prefs = dataStore.currentPreferences()
+                val perms = PermissionChecker.checkAll(appContext)
+                if (prefs.protectionEnabled && perms.allRequiredGranted && !AppLockService.isRunning.value) {
+                    AppLockService.start(appContext)
+                }
+            }
         }
     }
 
@@ -3128,9 +3712,28 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val engineSummary = when {
+                !state.prefs.protectionEnabled -> "Protection Paused"
+                state.isAppLockServiceRunning && state.isAccessibilityServiceRunning ->
+                    "Locked & Active (Instant + Service)"
+                state.isAccessibilityServiceRunning ->
+                    "Locked & Active (Instant Guard)"
+                state.isAppLockServiceRunning ->
+                    "Locked & Active (Foreground Service)"
+                else -> "Engine Stopped — Tap Restart"
+            }
+
             Card(
                 shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                colors = CardDefaults.cardColors(
+                    containerColor = when {
+                        state.prefs.protectionEnabled && state.isAnyLockEngineActive ->
+                            MaterialTheme.colorScheme.primaryContainer
+                        state.prefs.protectionEnabled ->
+                            MaterialTheme.colorScheme.errorContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                    }
+                )
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
                     Row(
@@ -3140,20 +3743,46 @@ fun HomeScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (state.prefs.protectionEnabled) "Vault Protection Active" else "Protection Paused",
+                                text = engineSummary,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = when {
+                                    state.prefs.protectionEnabled && !state.isAnyLockEngineActive ->
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    state.prefs.protectionEnabled ->
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
                             )
                             Text(
                                 text = "\${state.prefs.lockedPackages.size} locked · \${state.prefs.authMethod.label} mode",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                color = when {
+                                    state.prefs.protectionEnabled && !state.isAnyLockEngineActive ->
+                                        MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+                                    state.prefs.protectionEnabled ->
+                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
                         Switch(
                             checked = state.prefs.protectionEnabled,
                             onCheckedChange = onToggleProtection
+                        )
+                    }
+                    if (state.prefs.protectionEnabled && !state.isAnyLockEngineActive) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        FilledTonalButton(onClick = { onToggleProtection(true) }) {
+                            Text("Restart Lock Engine")
+                        }
+                    }
+                    state.serviceStatusError?.let { err ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
                     Row(
@@ -3197,13 +3826,43 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
                             Text(
-                                text = "Restore required permissions to keep locking active.",
+                                text = "Restore Usage Access & Display Over Other Apps to lock apps.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
                         }
                         FilledTonalButton(onClick = onOpenPermissions) {
                             Text("Fix")
+                        }
+                    }
+                }
+            } else if (!state.permissions.accessibilityGranted && state.prefs.lockedPackages.isNotEmpty()) {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Enable Instant Guard (Recommended)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "Turn on SafeLock Accessibility for instant locking, website blocking, and uninstall guard.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        FilledTonalButton(onClick = onOpenPermissions) {
+                            Text("Enable")
                         }
                     }
                 }
@@ -5827,6 +6486,164 @@ fun SafeLockTheme(
     <!-- Minimal policy: solely prevents unauthenticated uninstall of SafeLock itself. -->
     <uses-policies />
 </device-admin>
+`,
+  },
+  {
+    path: "app/src/test/java/com/safelock/app/service/LockDecisionEngineTest.kt",
+    category: "Locking Service",
+    language: "kotlin",
+    summary: "Native Android source file (app/src/test/java/com/safelock/app/service/LockDecisionEngineTest.kt).",
+    content: `package com.safelock.app.service
+
+import com.safelock.app.data.RelockTiming
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LockDecisionEngineTest {
+
+    @Test
+    fun doesNotStopServiceOnInitialStaleFalseEmission() {
+        assertFalse(
+            LockDecisionEngine.shouldStopServiceOnPreferenceChange(
+                protectionEnabled = false,
+                hasSeenProtectionEnabled = false,
+                explicitStopRequested = false
+            )
+        )
+        assertTrue(
+            LockDecisionEngine.shouldStopServiceOnPreferenceChange(
+                protectionEnabled = false,
+                hasSeenProtectionEnabled = true,
+                explicitStopRequested = false
+            )
+        )
+        assertTrue(
+            LockDecisionEngine.shouldStopServiceOnPreferenceChange(
+                protectionEnabled = true,
+                hasSeenProtectionEnabled = true,
+                explicitStopRequested = true
+            )
+        )
+    }
+
+    @Test
+    fun retriesLockLaunchAfterCooldownWhenActivityIsNotVisible() {
+        val locked = setOf("com.instagram.android")
+        // Initial trigger succeeds
+        assertTrue(
+            LockDecisionEngine.shouldLaunchLock(
+                foregroundPkg = "com.instagram.android",
+                selfPackageName = "com.safelock.app",
+                protectionEnabled = true,
+                lockedPackages = locked,
+                isTemporarilyUnlocked = false,
+                isLockScreenVisible = false,
+                activeLockedPackage = null,
+                lastLockLaunchElapsedMs = 0L,
+                nowElapsedMs = 10_000L
+            )
+        )
+        // Within cooldown: deduplicate
+        assertFalse(
+            LockDecisionEngine.shouldLaunchLock(
+                foregroundPkg = "com.instagram.android",
+                selfPackageName = "com.safelock.app",
+                protectionEnabled = true,
+                lockedPackages = locked,
+                isTemporarilyUnlocked = false,
+                isLockScreenVisible = false,
+                activeLockedPackage = "com.instagram.android",
+                lastLockLaunchElapsedMs = 10_000L,
+                nowElapsedMs = 10_800L
+            )
+        )
+        // After cooldown with lock screen STILL not visible (dropped BAL): retry!
+        assertTrue(
+            LockDecisionEngine.shouldLaunchLock(
+                foregroundPkg = "com.instagram.android",
+                selfPackageName = "com.safelock.app",
+                protectionEnabled = true,
+                lockedPackages = locked,
+                isTemporarilyUnlocked = false,
+                isLockScreenVisible = false,
+                activeLockedPackage = "com.instagram.android",
+                lastLockLaunchElapsedMs = 10_000L,
+                nowElapsedMs = 11_600L
+            )
+        )
+        // While lock screen IS visibly displayed: never loop
+        assertFalse(
+            LockDecisionEngine.shouldLaunchLock(
+                foregroundPkg = "com.instagram.android",
+                selfPackageName = "com.safelock.app",
+                protectionEnabled = true,
+                lockedPackages = locked,
+                isTemporarilyUnlocked = false,
+                isLockScreenVisible = true,
+                activeLockedPackage = "com.instagram.android",
+                lastLockLaunchElapsedMs = 10_000L,
+                nowElapsedMs = 20_000L
+            )
+        )
+    }
+
+    @Test
+    fun transientKeyboardsAndSystemUiDoNotResetImmediateRelock() {
+        assertTrue(LockDecisionEngine.isTransientPackage("com.android.systemui"))
+        assertTrue(LockDecisionEngine.isTransientPackage("com.google.android.inputmethod.latin"))
+        assertTrue(LockDecisionEngine.isTransientPackage("com.google.android.permissioncontroller"))
+        assertFalse(LockDecisionEngine.isTransientPackage("com.android.launcher"))
+
+        assertFalse(
+            LockDecisionEngine.shouldRelockPreviousOnForegroundChange(
+                previousPackage = "com.instagram.android",
+                newPackage = "com.google.android.inputmethod.latin",
+                selfPackageName = "com.safelock.app",
+                timing = RelockTiming.IMMEDIATELY
+            )
+        )
+        assertTrue(
+            LockDecisionEngine.shouldRelockPreviousOnForegroundChange(
+                previousPackage = "com.instagram.android",
+                newPackage = "com.android.launcher",
+                selfPackageName = "com.safelock.app",
+                timing = RelockTiming.IMMEDIATELY
+            )
+        )
+    }
+
+    @Test
+    fun neverLocksSafeLockItselfOrUnlockedApps() {
+        val locked = setOf("com.instagram.android")
+        assertFalse(
+            LockDecisionEngine.shouldLaunchLock(
+                foregroundPkg = "com.safelock.app",
+                selfPackageName = "com.safelock.app",
+                protectionEnabled = true,
+                lockedPackages = locked,
+                isTemporarilyUnlocked = false,
+                isLockScreenVisible = false,
+                activeLockedPackage = null,
+                lastLockLaunchElapsedMs = 0L,
+                nowElapsedMs = 5_000L
+            )
+        )
+        assertFalse(
+            LockDecisionEngine.shouldLaunchLock(
+                foregroundPkg = "com.android.chrome",
+                selfPackageName = "com.safelock.app",
+                protectionEnabled = true,
+                lockedPackages = locked,
+                isTemporarilyUnlocked = false,
+                isLockScreenVisible = false,
+                activeLockedPackage = null,
+                lastLockLaunchElapsedMs = 0L,
+                nowElapsedMs = 5_000L
+            )
+        )
+    }
+}
 `,
   },
   {

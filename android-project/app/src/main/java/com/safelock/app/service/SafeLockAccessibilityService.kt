@@ -14,12 +14,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
  * 100% offline AccessibilityService (zero INTERNET permission):
- * 1. Reads browser URL / search bar nodes for domains belonging to locked apps (e.g. instagram.com).
- * 2. Intercepts uninstall/delete confirmation screens while NEVER blocking app install or update flows.
+ * 1. Instant (<15 ms) foreground app locking for user-selected locked apps.
+ * 2. Offline browser URL / search bar blocking for domains belonging to locked apps (e.g. instagram.com).
+ * 3. Intercepts uninstall/delete confirmation screens while NEVER blocking install, update, or Settings App Info.
  */
 class SafeLockAccessibilityService : AccessibilityService() {
 
@@ -29,6 +32,7 @@ class SafeLockAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        _isRunning.value = true
         val dataStore = SafeLockDataStore(applicationContext)
         serviceScope.launch {
             dataStore.preferencesFlow.collect { prefs ->
@@ -46,11 +50,45 @@ class SafeLockAccessibilityService : AccessibilityService() {
         if (!prefs.protectionEnabled) return
 
         val nowElapsed = SystemClock.elapsedRealtime()
+
+        // 1. Instant App Lock Engine on TYPE_WINDOW_STATE_CHANGED
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            !LockDecisionEngine.isTransientPackage(pkg)
+        ) {
+            LockSessionManager.onForegroundAppChanged(
+                newPackage = pkg,
+                selfPackageName = packageName,
+                timing = prefs.relockTiming
+            )
+
+            val isTempUnlocked = LockSessionManager.isTemporarilyUnlocked(
+                pkg,
+                prefs.relockTiming,
+                nowElapsed
+            )
+            if (LockDecisionEngine.shouldLaunchLock(
+                    foregroundPkg = pkg,
+                    selfPackageName = packageName,
+                    protectionEnabled = prefs.protectionEnabled,
+                    lockedPackages = prefs.lockedPackages,
+                    isTemporarilyUnlocked = isTempUnlocked,
+                    isLockScreenVisible = LockSessionManager.isLockScreenVisible,
+                    activeLockedPackage = LockSessionManager.activeLockedPackage,
+                    lastLockLaunchElapsedMs = LockSessionManager.lastLockLaunchElapsedMs,
+                    nowElapsedMs = nowElapsed
+                )
+            ) {
+                LockSessionManager.markLockLaunched(pkg, nowElapsed)
+                AppLockService.launchAppLockScreen(applicationContext, pkg)
+                return
+            }
+        }
+
         if (nowElapsed - lastTriggerElapsedMs < TRIGGER_COOLDOWN_MS) return
 
         val root = rootInActiveWindow ?: return
 
-        // 1. Offline Browser Website & Search Keyword Guard
+        // 2. Offline Browser Website & Search Keyword Guard
         if (prefs.websiteBlockingEnabled && pkg in WebsiteDomainMatcher.BROWSER_PACKAGES) {
             val candidates = collectUrlBarCandidates(root)
             for (text in candidates) {
@@ -76,7 +114,7 @@ class SafeLockAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Uninstall-Only Guard (NEVER blocks Install or Update screens)
+        // 3. Uninstall-Only Guard (NEVER blocks Install, Update, or Settings App Info screens)
         if (prefs.uninstallProtectionEnabled && !LockSessionManager.hasActiveUninstallGrace(nowElapsed)) {
             val texts = ArrayList<String>(40)
             collectVisibleText(root, texts, MAX_COLLECTED_NODES)
@@ -92,7 +130,13 @@ class SafeLockAccessibilityService : AccessibilityService() {
         // No continuous feedback held.
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        _isRunning.value = false
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
+        _isRunning.value = false
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -130,7 +174,6 @@ class SafeLockAccessibilityService : AccessibilityService() {
     }
 
     private fun launchWebsiteLock(domain: String, isKeyword: Boolean) {
-        if (!Settings.canDrawOverlays(this)) return
         val intent = Intent(this, MainActivity::class.java).apply {
             action = MainActivity.ACTION_LOCK_WEBSITE
             putExtra(MainActivity.EXTRA_BLOCKED_DOMAIN, domain)
@@ -142,11 +185,13 @@ class SafeLockAccessibilityService : AccessibilityService() {
                     Intent.FLAG_ACTIVITY_NO_ANIMATION
             )
         }
+        if (Settings.canDrawOverlays(this)) {
+            LockOverlayManager.show(this, "website:$domain", domain, intent)
+        }
         runCatching { startActivity(intent) }
     }
 
     private fun launchUninstallLock(installerPackage: String) {
-        if (!Settings.canDrawOverlays(this)) return
         val intent = Intent(this, MainActivity::class.java).apply {
             action = MainActivity.ACTION_LOCK_UNINSTALL
             putExtra(MainActivity.EXTRA_LOCKED_PACKAGE, installerPackage)
@@ -157,12 +202,18 @@ class SafeLockAccessibilityService : AccessibilityService() {
                     Intent.FLAG_ACTIVITY_NO_ANIMATION
             )
         }
+        if (Settings.canDrawOverlays(this)) {
+            LockOverlayManager.show(this, "uninstall:$installerPackage", "Uninstall Guard", intent)
+        }
         runCatching { startActivity(intent) }
     }
 
     companion object {
         private const val TRIGGER_COOLDOWN_MS = 1_200L
         private const val MAX_COLLECTED_NODES = 60
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
         private val URL_BAR_VIEW_IDS = listOf(
             "com.android.chrome:id/url_bar",

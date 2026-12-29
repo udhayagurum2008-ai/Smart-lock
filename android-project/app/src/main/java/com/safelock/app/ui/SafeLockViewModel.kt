@@ -15,7 +15,9 @@ import com.safelock.app.security.BiometricAvailability
 import com.safelock.app.security.BiometricHelper
 import com.safelock.app.security.CryptoHelper
 import com.safelock.app.service.AppLockService
+import com.safelock.app.service.LockOverlayManager
 import com.safelock.app.service.LockSessionManager
+import com.safelock.app.service.SafeLockAccessibilityService
 import com.safelock.app.service.WebsiteDomainMatcher
 import com.safelock.app.system.PermissionChecker
 import com.safelock.app.system.PermissionStatus
@@ -53,9 +55,14 @@ data class SafeLockUiState(
     val filter: AppFilter = AppFilter.ALL,
     val destination: AppDestination = AppDestination.WELCOME,
     val isSelfAuthenticated: Boolean = false,
-    val lockoutRemainingSeconds: Int = 0
+    val lockoutRemainingSeconds: Int = 0,
+    val isAppLockServiceRunning: Boolean = false,
+    val isAccessibilityServiceRunning: Boolean = false,
+    val serviceStatusError: String? = null
 ) {
     val isLockedOut: Boolean get() = lockoutRemainingSeconds > 0
+    val isAnyLockEngineActive: Boolean
+        get() = isAppLockServiceRunning || isAccessibilityServiceRunning
 }
 
 class SafeLockViewModel(application: Application) : AndroidViewModel(application) {
@@ -68,8 +75,12 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(SafeLockUiState())
     val uiState: StateFlow<SafeLockUiState> = _uiState.asStateFlow()
 
+    @Volatile
+    private var suppressSelfLockUntilElapsedMs: Long = 0L
+
     init {
         observePreferences()
+        observeEngineStatus()
         observePackageChanges()
         startLockoutTicker()
         refreshSystemStatus()
@@ -96,6 +107,19 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
                         lockoutRemainingSeconds = computeRemainingSeconds(prefs)
                     )
                 }
+            }
+        }
+    }
+
+    private fun observeEngineStatus() {
+        viewModelScope.launch {
+            AppLockService.isRunning.collect { running ->
+                _uiState.update { it.copy(isAppLockServiceRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            SafeLockAccessibilityService.isRunning.collect { running ->
+                _uiState.update { it.copy(isAccessibilityServiceRunning = running) }
             }
         }
     }
@@ -127,7 +151,29 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
     fun refreshSystemStatus() {
         val perms = PermissionChecker.checkAll(appContext)
         val bio = biometricHelper.checkAvailability(appContext, _uiState.value.prefs.allowWeakFaceBiometric)
-        _uiState.update { it.copy(permissions = perms, biometricAvailability = bio) }
+        _uiState.update {
+            it.copy(
+                permissions = perms,
+                biometricAvailability = bio,
+                isAccessibilityServiceRunning = SafeLockAccessibilityService.isRunning.value || perms.accessibilityGranted,
+                isAppLockServiceRunning = AppLockService.isRunning.value
+            )
+        }
+    }
+
+    fun ensureServiceRunningIfNeeded() {
+        viewModelScope.launch {
+            val prefs = dataStore.currentPreferences()
+            val perms = PermissionChecker.checkAll(appContext)
+            if (prefs.protectionEnabled && perms.allRequiredGranted && !AppLockService.isRunning.value) {
+                val started = AppLockService.start(appContext)
+                _uiState.update {
+                    it.copy(
+                        serviceStatusError = if (started) null else "Android prevented background service start. Tap Restart or enable Accessibility."
+                    )
+                }
+            }
+        }
     }
 
     fun refreshInstalledApps() {
@@ -190,15 +236,23 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             dataStore.setOnboardingCompleted(true)
             val perms = PermissionChecker.checkAll(appContext)
+            var errorMsg: String? = null
             if (perms.allRequiredGranted) {
+                // CRITICAL: persist protectionEnabled = true BEFORE starting AppLockService
+                // so onCreate() never reads stale false and stops itself!
+                dataStore.setProtectionEnabled(true)
                 val started = AppLockService.start(appContext)
-                dataStore.setProtectionEnabled(started)
+                if (!started) {
+                    dataStore.setProtectionEnabled(false)
+                    errorMsg = "Could not start AppLockService. Please check battery & permissions."
+                }
             }
             _uiState.update {
                 it.copy(
                     permissions = perms,
                     isSelfAuthenticated = true,
-                    destination = AppDestination.HOME
+                    destination = AppDestination.HOME,
+                    serviceStatusError = errorMsg
                 )
             }
         }
@@ -283,9 +337,6 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    @Volatile
-    private var suppressSelfLockUntilElapsedMs: Long = 0L
-
     fun suppressNextSelfLock(durationMs: Long = 60_000L) {
         suppressSelfLockUntilElapsedMs = SystemClock.elapsedRealtime() + durationMs
     }
@@ -320,12 +371,23 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
             if (enabled) {
+                // CRITICAL: persist protectionEnabled = true BEFORE starting AppLockService!
+                dataStore.setProtectionEnabled(true)
                 val started = AppLockService.start(appContext)
-                dataStore.setProtectionEnabled(started)
+                if (!started) {
+                    dataStore.setProtectionEnabled(false)
+                    _uiState.update {
+                        it.copy(serviceStatusError = "Android blocked starting AppLockService. Enable Unrestricted Battery and Accessibility.")
+                    }
+                } else {
+                    _uiState.update { it.copy(serviceStatusError = null) }
+                }
             } else {
                 dataStore.setProtectionEnabled(false)
+                LockOverlayManager.hide(appContext)
                 LockSessionManager.clearAll()
                 AppLockService.stop(appContext)
+                _uiState.update { it.copy(serviceStatusError = null) }
             }
         }
     }
@@ -333,6 +395,14 @@ class SafeLockViewModel(application: Application) : AndroidViewModel(application
     fun toggleAppLocked(packageName: String, locked: Boolean) {
         viewModelScope.launch {
             dataStore.togglePackageLocked(packageName, locked)
+            if (locked) {
+                // Immediately ensure locking engine is running if user enables protection.
+                val prefs = dataStore.currentPreferences()
+                val perms = PermissionChecker.checkAll(appContext)
+                if (prefs.protectionEnabled && perms.allRequiredGranted && !AppLockService.isRunning.value) {
+                    AppLockService.start(appContext)
+                }
+            }
         }
     }
 

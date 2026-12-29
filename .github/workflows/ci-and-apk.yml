@@ -83,7 +83,7 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           APK_NAME="SafeLock-${TAG}.apk"
           cp ../dist-apk/SafeLock.apk "../dist-apk/${APK_NAME}"
-          NOTES="$(printf 'Direct Android APK download (tap the .apk file below to install - no ZIP extraction needed).\n\nFixes in %s:\n- Fixed notification permission getting stuck on Grant on Android 13-15 (checks both POST_NOTIFICATIONS and system/channel notification toggle, opens App Notification Settings directly when blocked, and avoids trapping onboarding).\n- Fixed returning from Android Settings bouncing back into SafeLock self-lock while granting permissions.\n- Fixed Uninstall Guard accidentally matching Settings App Info / Notifications / Restricted Settings screens.\n- Added an in-app Open App Info helper for Android 13-15 Restricted setting popups.' "${TAG}")"
+          NOTES="$(printf 'Direct Android APK download (tap the .apk file below to install - no ZIP extraction needed).\n\nCritical fix in %s:\n- Fixed startup race condition where AppLockService stopped itself immediately after onboarding or toggling protection ON.\n- Added dual-engine app locking: instant AccessibilityService lock + 250ms UsageStatsService (60s window + UsageStats fallback).\n- Added full-screen SYSTEM_ALERT_WINDOW LockOverlayManager shield so locked apps cannot open even on OEM phones (Xiaomi/Vivo/Oppo/Realme) that block background pop-ups.\n- Added retry cooldown (no permanent activeLockedPackage deadlock), transient keyboard/SystemUI filtering, and live engine status on HomeScreen.' "${TAG}")"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "../dist-apk/${APK_NAME}" --clobber
           else
